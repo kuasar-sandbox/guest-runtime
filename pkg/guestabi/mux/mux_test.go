@@ -92,7 +92,8 @@ func readAll(st *Stream) []byte {
 	return b
 }
 
-func TestSessionPipeRoundTrip(t *testing.T) {
+// Race coverage: duplex streams share session flow control and framing state.
+func TestRaceSessionPipeRoundTrip(t *testing.T) {
 	host, guest, closeAll := newPipePair(t, Options{})
 	defer closeAll()
 

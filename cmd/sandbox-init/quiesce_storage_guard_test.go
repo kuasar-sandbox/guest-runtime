@@ -58,7 +58,8 @@ func TestQuiesceManagementRejectsStickyStorageErrorBeforeInnerRPC(t *testing.T) 
 	}
 }
 
-func TestManagedSyncSerializesWritebackErrorCursor(t *testing.T) {
+// Race coverage: concurrent sync calls share the sticky writeback error cursor.
+func TestRaceManagedSyncSerializesWritebackErrorCursor(t *testing.T) {
 	var r managedFilesystems
 	addManagedTestFS(t, &r, "root", 1)
 	entered, release := make(chan struct{}), make(chan struct{})

@@ -93,7 +93,8 @@ func cleanupMUXWriters(t *testing.T, s *Session, peer net.Conn, writers *sync.Wa
 	}
 }
 
-func TestForceCloseInterruptsMUXWriter(t *testing.T) {
+// Race coverage: a blocked writer, graceful handshake, and forced Close overlap.
+func TestRaceForceCloseInterruptsMUXWriter(t *testing.T) {
 	a, b := net.Pipe()
 	c := &enteredWriteConn{Conn: a, entered: make(chan struct{})}
 	s := NewSession(c, PipeStreams(false, true, false), Options{})
@@ -145,7 +146,8 @@ func TestForceCloseInterruptsMUXWriter(t *testing.T) {
 
 // A terminal write holds wmu while a retained stream starts CloseWrite.
 // Releasing the terminal syscall must not admit that late EOF afterward.
-func TestTerminalMUXSerializesQueuedEOF(t *testing.T) {
+// Race coverage: terminal framing and a queued stream close share the session writer.
+func TestRaceTerminalMUXSerializesQueuedEOF(t *testing.T) {
 	a, b := net.Pipe()
 	defer b.Close()
 	c := &enteredWriteConn{Conn: a, entered: make(chan struct{})}
@@ -179,7 +181,8 @@ func TestTerminalMUXSerializesQueuedEOF(t *testing.T) {
 	}
 }
 
-func TestMuxCloseCancelsCreditWaiter(t *testing.T) {
+// Race coverage: close handshake and flow-control waiters share stream/session state.
+func TestRaceMuxCloseCancelsCreditWaiter(t *testing.T) {
 	a, b := net.Pipe()
 	c := &enteredWriteConn{Conn: a, entered: make(chan struct{})}
 	s := NewSession(c, PipeStreams(false, true, false), Options{Window: 1})

@@ -59,6 +59,19 @@ PR 应：
 
 每个 `test/e2e/cases/<suite>.<case>.sh` 必须在 shebang 下方以一个静态 `# e2e-requires: [...]` JSON 数组声明最低内核与服务能力，包括 helper 使用的能力；无需能力时显式写 `[]`。Owner 格式位于 `test/e2e/lib/requirements.json`，包含 `{"schema":1}`。缺失、重复或未知能力导致校验失败。正常固定源码选择会发现 case 增删和要求变更，无需平台维护 case allowlist。Runner label 与放置由受信平台配置决定，不由 case 决定。支持的名称、校验与历史输入兼容见[能力契约](https://github.com/kuasar-sandbox/kuasar-sandbox/blob/main/test/README_zh.md#静态执行需求)。
 
+## 显式 race 用例
+
+共享内存并发用例使用 `TestRace...` 名称，并在附近注释说明检查的状态。
+CI 的普通测试使用 `-skip=^TestRace`，已标记用例单独使用
+`-race -run=^TestRace`。共享的平台选择器只编译包含标记的包；已选用例
+跳过或没有完整结果时失败。仅为功能 fixture 使用 goroutine，并不意味着
+必须启用 race。
+
+在六仓工作区中，从本仓运行
+`python3 -B ../kuasar-sandbox/ci/integration/race_cases.py` 执行已标记用例；
+添加 `--list` 可只检查选择结果而不编译测试。受信 CI 通过
+`KUASAR_RACE_CASE_RUNNER` 向调用选择器的 owner 入口提供固定版本。
+
 ## 文档
 
 遵守[项目文档政策](https://github.com/kuasar-sandbox/kuasar-sandbox/blob/main/CONTRIBUTING.md#documentation-contributions)。以 `name.md` / `name_zh.md` 维护完整英文/中文配对和互相可达的语言选择器，保留要求、标识符、示例、图表、事实和链接，记录有源码依据的修正。已有完整英文独有材料可以继续保留；摘要或语言检测通过都不等于完整翻译。

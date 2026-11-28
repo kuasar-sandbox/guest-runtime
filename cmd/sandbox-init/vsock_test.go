@@ -115,7 +115,8 @@ func TestVsockConnCloseDoesNotCloseReusedFD(t *testing.T) {
 // The gate is inside an admitted raw operation. Close must shutdown the
 // socket while that lease is held, but cannot release its fd until it exits.
 // EINTR after shutdown must not retry through the retired descriptor.
-func TestVsockCloseJoinsRawLeaseBeforeReleasingFD(t *testing.T) {
+// Race coverage: Close and raw I/O share descriptor lifetime and lease state.
+func TestRaceVsockCloseJoinsRawLeaseBeforeReleasingFD(t *testing.T) {
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)

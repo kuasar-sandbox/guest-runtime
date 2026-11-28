@@ -64,7 +64,8 @@ func noExecutorRequests(executorMessage, *int) (executorMessage, error) {
 	return executorMessage{}, errors.New("unexpected request")
 }
 
-func TestExecutorLinkBidirectionalRequests(t *testing.T) {
+// Race coverage: bidirectional calls share request IDs, writes, and pending reply maps.
+func TestRaceExecutorLinkBidirectionalRequests(t *testing.T) {
 	left, right := executorPairForTest(t)
 	for _, link := range []*executorLink{left, right} {
 		serveExecutorForTest(t, link, func(msg executorMessage, _ *int) (executorMessage, error) {
@@ -402,7 +403,8 @@ func TestExecutorLinkExpiredContextDoesNotSend(t *testing.T) {
 	}
 }
 
-func TestExecutorLinkTimeoutWhileWaitingForWriter(t *testing.T) {
+// Race coverage: writer admission and timeout cleanup share pending call state.
+func TestRaceExecutorLinkTimeoutWhileWaitingForWriter(t *testing.T) {
 	left, right := executorPairForTest(t)
 	left.writing <- struct{}{}
 	defer func() { <-left.writing }()
@@ -497,7 +499,8 @@ func TestExecutorLinkCanceledPartialSendClosesLink(t *testing.T) {
 	}
 }
 
-func TestExecutorLinkDisconnectReleasesWaiters(t *testing.T) {
+// Race coverage: disconnect cleanup races with concurrent pending calls.
+func TestRaceExecutorLinkDisconnectReleasesWaiters(t *testing.T) {
 	left, right := executorPairForTest(t)
 	serveExecutorForTest(t, left, noExecutorRequests)
 	const requests = 8

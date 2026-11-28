@@ -20,7 +20,8 @@ import (
 // cannot inspect or ptrace the outer init's worker or retained filesystem FD.
 // Use the real service/connection/reattach paths and a blocked source read to
 // make the source's completion order deterministic without a product hook.
-func TestUsageSourceLateResultAcrossConnectionAndReattach(t *testing.T) {
+// Race coverage: late source completion overlaps connection and epoch replacement.
+func TestRaceUsageSourceLateResultAcrossConnectionAndReattach(t *testing.T) {
 	for _, mode := range []string{"reconnect", "attach", "restore", "failed-attach-retry"} {
 		t.Run(mode, func(t *testing.T) {
 			s, sup, bridge := usageReattachFixture(t)
