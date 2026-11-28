@@ -125,7 +125,8 @@ func TestFrameWriteFailureRetiresSession(t *testing.T) {
 	}
 }
 
-func TestFailedGracefulCloseWakesAllCallers(t *testing.T) {
+// Race coverage: concurrent close callers share terminal failure and wakeup state.
+func TestRaceFailedGracefulCloseWakesAllCallers(t *testing.T) {
 	failure := errors.New("close frame failed")
 	c := &brokenFrameConn{remaining: 1, failure: failure, closed: make(chan struct{})}
 	s := NewSession(c, PipeStreams(true, false, false), Options{})

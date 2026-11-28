@@ -213,7 +213,8 @@ func TestMemReportStreamAdvanceEpochPausesAndClearsPending(t *testing.T) {
 	}
 }
 
-func TestMemReportStreamAdvanceWaitsForInflightReport(t *testing.T) {
+// Race coverage: epoch advancement races with an admitted report.
+func TestRaceMemReportStreamAdvanceWaitsForInflightReport(t *testing.T) {
 	stream := &memReportStream{epoch: 1}
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -253,7 +254,8 @@ func TestMemReportStreamAdvanceWaitsForInflightReport(t *testing.T) {
 	}
 }
 
-func TestMemReportStreamPauseAndDrainWaitsForInflightReport(t *testing.T) {
+// Race coverage: pause, completion, and new reports share stream admission state.
+func TestRaceMemReportStreamPauseAndDrainWaitsForInflightReport(t *testing.T) {
 	stream := &memReportStream{epoch: 1}
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -349,7 +351,8 @@ func TestMemReportStreamPauseAndDrainWaitsForInflightReport(t *testing.T) {
 	}
 }
 
-func TestMemReportStreamLiveAttachPreservesInflightAdmission(t *testing.T) {
+// Race coverage: live attach and report completion share admission counters.
+func TestRaceMemReportStreamLiveAttachPreservesInflightAdmission(t *testing.T) {
 	stream := &memReportStream{epoch: 1}
 	started := make(chan struct{})
 	release := make(chan struct{})

@@ -56,7 +56,8 @@ func TestExecutorHandoffDoesNotShutdownSocket(t *testing.T) {
 	}
 }
 
-func TestExecutorLaunchFinishesBeforeQuiesce(t *testing.T) {
+// Race coverage: launch handoff and quiesce share executor lifecycle admission.
+func TestRaceExecutorLaunchFinishesBeforeQuiesce(t *testing.T) {
 	outer, inner := executorPairForTest(t)
 	entered, release, quiesced := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -107,7 +108,8 @@ func TestExecutorLaunchFinishesBeforeQuiesce(t *testing.T) {
 	}
 }
 
-func TestExecutorQuiesceJoinsReceivedSessionCleanup(t *testing.T) {
+// Race coverage: quiesce and received-session cleanup share descriptor ownership.
+func TestRaceExecutorQuiesceJoinsReceivedSessionCleanup(t *testing.T) {
 	for _, kind := range []string{proto.TypeExec, proto.TypeConnect} {
 		t.Run(kind, func(t *testing.T) {
 			_, sup, _ := usageReattachFixture(t)

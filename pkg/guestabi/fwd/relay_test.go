@@ -92,9 +92,10 @@ func TestRelayHalfClose(t *testing.T) {
 	waitTimeout(t, &wg, 3*time.Second) // both relays tear down cleanly
 }
 
-// TestRelayShutdown verifies external Shutdown unblocks an idle relay
+// TestRaceRelayShutdown verifies external Shutdown unblocks an idle relay
 // (the quiesce / run-teardown path) and that the spliced conn is closed.
-func TestRelayShutdown(t *testing.T) {
+// Race coverage: Run and Shutdown overlap on the relay lifecycle.
+func TestRaceRelayShutdown(t *testing.T) {
 	hostV, _ := socketPair(t)
 	_, hostP := socketPair(t)
 	r := NewRelay(hostV, hostP)

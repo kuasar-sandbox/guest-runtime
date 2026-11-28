@@ -237,7 +237,8 @@ func TestPumpHostToApp(t *testing.T) {
 	}
 }
 
-func TestSessionHolderReattach(t *testing.T) {
+// Race coverage: reattachment updates the session holder while the output pump waits.
+func TestRaceSessionHolderReattach(t *testing.T) {
 	holder := newSessionHolder()
 
 	// Pump starts with no session — it parks. The app writes anyway; the
@@ -274,7 +275,8 @@ func TestSessionHolderReattach(t *testing.T) {
 	}
 }
 
-func TestSessionHolderShutdownWakesWaiters(t *testing.T) {
+// Race coverage: shutdown and waiters share holder state and its condition variable.
+func TestRaceSessionHolderShutdownWakesWaiters(t *testing.T) {
 	holder := newSessionHolder()
 	got := make(chan *mux.Session, 1)
 	go func() { got <- holder.wait() }()

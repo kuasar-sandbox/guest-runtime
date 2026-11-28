@@ -70,7 +70,8 @@ func TestUsageFirstBlockPersistentBusyAndNewData(t *testing.T) {
 	close(release)
 }
 
-func TestUsageConnectionEpochAndQuiesce(t *testing.T) {
+// Race coverage: usage connections and quiesce share epoch and worker lifetime state.
+func TestRaceUsageConnectionEpochAndQuiesce(t *testing.T) {
 	s := newUsageService()
 	s.sources[0].read = func() usageRawResult {
 		return usageRawResult{memory: proto.UsageMemory{UsageReadState: proto.UsageReadState{Status: proto.UsageOK}}}
