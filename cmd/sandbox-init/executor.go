@@ -22,8 +22,8 @@ import (
 type executionControl interface {
 	stdioSpec() proto.StdioSpec
 	runSession(*vsockConn, *proto.Message) (bool, error)
-	quiesce() error
-	prepareReattach(restored bool) error
+	quiesce(context.Context) error
+	prepareReattach(context.Context, bool) error
 	attachSession(*vsockConn) (bool, error)
 }
 
@@ -248,14 +248,16 @@ func (c *executorClient) runSession(conn *vsockConn, req *proto.Message) (bool, 
 	return c.transfer(ctx, executorMessage{Op: "session", Request: req}, conn)
 }
 
-func (c *executorClient) quiesce() error {
+func (c *executorClient) quiesce(ctx context.Context) error { return c.quiesceWatching(ctx, -1) }
+
+func (c *executorClient) quiesceWatching(ctx context.Context, watch int) error {
 	c.admission.Lock()
 	defer c.admission.Unlock()
 	if c.stopping.Load() {
 		return errors.New("cannot quiesce a stopping environment")
 	}
 	c.paused = true
-	_, err := c.link.request(executorMessage{Op: "quiesce"}, -1)
+	_, err := c.link.request(executorMessage{Op: "quiesce", HookDeadline: hookDeadline(ctx)}, watch)
 	if err == nil && c.systemd != nil {
 		err = c.systemd.observer.Load().request(true)
 	}
@@ -278,7 +280,7 @@ func (c *executorClient) commitLifecycleResponse() error {
 	return nil
 }
 
-func (c *executorClient) prepareReattach(restored bool) error {
+func (c *executorClient) prepareReattach(ctx context.Context, restored bool) error {
 	c.admission.Lock()
 	defer c.admission.Unlock()
 	if c.systemd != nil {
@@ -293,7 +295,7 @@ func (c *executorClient) prepareReattach(restored bool) error {
 	if restored {
 		op = "restore"
 	}
-	_, err := c.link.request(executorMessage{Op: op}, -1)
+	_, err := c.link.request(executorMessage{Op: op, HookDeadline: hookDeadline(ctx)}, -1)
 	if err == nil {
 		c.paused = false
 	}
@@ -416,13 +418,18 @@ func (e *innerExecutor) handle(msg executorMessage, fd *int) (executorMessage, e
 		}
 		return executorMessage{}, err
 	case "quiesce":
-		return executorMessage{}, sup.quiesce()
+		ctx, cancel := msg.hookContext(quiesceHookBudget)
+		defer cancel()
+		return executorMessage{}, sup.quiesceWatching(ctx, *fd)
 	case "restore", "attach":
 		ctx := msg.context()
 		if err := ctx.Err(); err != nil {
 			return executorMessage{}, err
 		}
-		if err := sup.prepareReattach(msg.Op == "restore"); err != nil {
+		restored := msg.Op == "restore"
+		hookCtx, cancel := msg.hookContext(reattachHookBudget(restored))
+		defer cancel()
+		if err := sup.prepareReattach(hookCtx, restored); err != nil {
 			return executorMessage{}, err
 		}
 		if msg.Op == "restore" && systemdEnabled(sup.spec) {
@@ -434,21 +441,37 @@ func (e *innerExecutor) handle(msg executorMessage, fd *int) (executorMessage, e
 	}
 }
 
-func (e *innerExecutor) launch(spec *proto.LaunchSpec, conn *vsockConn) error {
-	cs, bridge, err := phase2Apply(spec, conn)
-	if err != nil {
-		return err
-	}
-	sigCh := make(chan os.Signal, 16)
-	signal.Notify(sigCh, syscall.SIGCHLD, syscall.SIGTERM, syscall.SIGINT)
+func (e *innerExecutor) launch(spec *proto.LaunchSpec, conn *vsockConn) (err error) {
 	sup := &supervisorState{
-		bridge: bridge, spec: spec, stopSignal: syscall.Signal(spec.StopSignal),
+		spec: spec, stopSignal: syscall.Signal(spec.StopSignal),
 		stopGrace: time.Duration(spec.StopGraceSec) * time.Second,
 		execReg:   newExecRegistry(), connReg: newConnRegistry(),
 		acceptLn: newAcceptListeners(), pluginReg: newPluginRegistry(),
 	}
+	// Reserve the endpoint before running any user-controlled init or program.
+	sup.hooks, err = openLifecycleHooks(spec, &sup.primaryMu)
+	if err != nil {
+		_ = proto.WriteMessage(conn, &proto.Message{Type: proto.TypeError, Msg: err.Error()})
+		_ = conn.Close()
+		return err
+	}
+	if sup.hooks != nil {
+		sup.pluginReg.hooks = sup.hooks.server
+	}
+	defer func() {
+		if err != nil {
+			sup.hooks.close()
+		}
+	}()
+	cs, bridge, err := phase2Apply(spec, conn)
+	if err != nil {
+		return err
+	}
+	sup.bridge = bridge
+	sigCh := make(chan os.Signal, 16)
+	signal.Notify(sigCh, syscall.SIGCHLD, syscall.SIGTERM, syscall.SIGINT)
 	pid, outerPID, err := phase2ForkApp(spec, cs, func(pid int) error {
-		sup.appPid.Store(int64(pid))
+		sup.registerPrimary(pid)
 		return nil
 	})
 	if err != nil {
@@ -495,7 +518,9 @@ func (s *supervisorState) runSession(c *vsockConn, req *proto.Message) (bool, er
 	return true, nil
 }
 
-func (s *supervisorState) quiesce() error {
+func (s *supervisorState) quiesce(ctx context.Context) error { return s.quiesceWatching(ctx, -1) }
+
+func (s *supervisorState) quiesceWatching(ctx context.Context, watch int) error {
 	s.sessionMu.Lock()
 	s.sessionsPaused = true
 	s.sessionMu.Unlock()
@@ -506,11 +531,20 @@ func (s *supervisorState) quiesce() error {
 	}
 	closeConnectSessions(s.connReg, s.acceptLn)
 	s.sessions.Wait()
+	if err := s.hooks.prepare(ctx); err != nil {
+		return err
+	}
+	if err := s.hooks.exportWatch(ctx, watch); err != nil {
+		return fmt.Errorf("quiesce participant watch: %w", err)
+	}
 	s.bridge.closeLiveMUX()
 	return nil
 }
 
-func (s *supervisorState) prepareReattach(restored bool) error {
+func (s *supervisorState) prepareReattach(ctx context.Context, restored bool) error {
+	if err := s.hooks.release(ctx, restored); err != nil {
+		return err
+	}
 	// Quiesce still gates every restart here. Pending/new instances initialize
 	// normally after admission reopens; never send them this restore's signal.
 	if restored {

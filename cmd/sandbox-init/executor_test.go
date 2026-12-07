@@ -81,7 +81,7 @@ func TestRaceExecutorLaunchFinishesBeforeQuiesce(t *testing.T) {
 	go func() { launched <- client.launch(guest) }()
 	waitUsageDone(t, entered)
 	finished := make(chan error, 1)
-	go func() { finished <- client.quiesce() }()
+	go func() { finished <- client.quiesce(context.Background()) }()
 	select {
 	case <-quiesced:
 		t.Fatal("quiesce crossed an unconfirmed launch handoff")
@@ -113,7 +113,7 @@ func TestRaceExecutorQuiesceJoinsReceivedSessionCleanup(t *testing.T) {
 	for _, kind := range []string{proto.TypeExec, proto.TypeConnect} {
 		t.Run(kind, func(t *testing.T) {
 			_, sup, _ := usageReattachFixture(t)
-			if err := sup.prepareReattach(false); err != nil {
+			if err := sup.prepareReattach(context.Background(), false); err != nil {
 				t.Fatal(err)
 			}
 			guest, host := usageSocketPair(t)
@@ -132,7 +132,7 @@ func TestRaceExecutorQuiesceJoinsReceivedSessionCleanup(t *testing.T) {
 				t.Fatalf("invalid request response: %+v, %v", msg, err)
 			}
 			finished := make(chan error, 1)
-			go func() { finished <- sup.quiesce() }()
+			go func() { finished <- sup.quiesce(context.Background()) }()
 			select {
 			case err := <-finished:
 				t.Fatalf("quiesce returned before received FD cleanup: %v", err)
@@ -165,7 +165,7 @@ func TestExecutorReattachThawsBeforePrivateRPC(t *testing.T) {
 	})
 	client := &executorClient{link: outer, spec: &proto.LaunchSpec{}, paused: true}
 	guest, host := usageSocketPair(t)
-	handed, err := finishReattach(guest, client, 17, true, func() error {
+	handed, err := finishReattach(guest, client, 17, true, time.Now(), func() error {
 		thawed.Store(true)
 		return nil
 	})

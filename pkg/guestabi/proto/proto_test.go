@@ -2,6 +2,7 @@ package proto
 
 import (
 	"bytes"
+	"encoding/json"
 	"reflect"
 	"testing"
 )
@@ -396,5 +397,27 @@ func TestRoundTrip_MemReport(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, m) {
 		t.Fatalf("round-trip mismatch:\n got=%+v\nwant=%+v", got, m)
+	}
+}
+
+func TestLifecycleHookLaunchAuthorization(t *testing.T) {
+	for _, encoded := range []string{
+		`{"exec":"/app","plugins":[{"exec":"/a","lifecycle_hook":true},{"exec":"/b"}]}`,
+		`{"exec":"/app","lifecycle_hook":true,"plugins":[{"exec":"/a"},{"exec":"/b","lifecycle_hook":true}]}`,
+	} {
+		var spec LaunchSpec
+		if err := json.Unmarshal([]byte(encoded), &spec); err != nil {
+			t.Fatal(err)
+		}
+		if len(spec.Plugins) != 2 || spec.LifecycleHook == spec.Plugins[0].LifecycleHook || spec.LifecycleHook != spec.Plugins[1].LifecycleHook {
+			t.Fatalf("per-process authorization lost: %+v", spec)
+		}
+		b, err := json.Marshal(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(b, []byte(`"lifecycle_hook":false`)) || bytes.Count(b, []byte("lifecycle_hook")) != bytes.Count([]byte(encoded), []byte("lifecycle_hook")) {
+			t.Fatalf("unexpected lifecycle_hook encodings: %s", b)
+		}
 	}
 }

@@ -29,6 +29,7 @@
 | 路径 | 用途 |
 | --- | --- |
 | `cmd/sandbox-init` | 同一二进制承担外层 Guest 管理、直接执行及 systemd 集成 |
+| [`pkg/lifecyclehook`](docs/lifecycle-hooks_zh.md) | 应用捕获准备与恢复确认的 Go SDK |
 | `pkg/guestabi` | Host 与 Guest 共用的控制、MUX 和转发协议包 |
 | `cmd/flatten-ctl` | 使用共享 `accelerator` package 将 OCI 或目录构建为 deterministic EROFS image |
 | `native-deps/` | Guest VMLinux/Envd/systemd 输入、补丁树和 Native 维护 |

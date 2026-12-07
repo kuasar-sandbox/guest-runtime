@@ -173,8 +173,7 @@ Capture already freezes the user environment and syncs its managed root/data ext
 filesystems. Guest-wide `sync`, manual cache-drop loops and external `fsfreeze`
 scripts are not prerequisites for the platform capture barrier. Applications
 still own consistency with external databases, leases and remote services;
-the [quiesce contract](guest-abi.md#quiesce) does not add a general application
-pre-snapshot hook. A managed `syncfs` error fails capture and stays recorded for
+a declared process can use the [lifecycle SDK or a systemd capture helper](lifecycle-hooks.md) to prepare before freeze and report completion. A managed `syncfs` error fails capture and stays recorded for
 that Guest generation; a later successful `sync` does not clear it.
 
 ### Asynchronous application notification

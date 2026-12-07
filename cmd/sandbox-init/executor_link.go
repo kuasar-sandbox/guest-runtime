@@ -24,20 +24,21 @@ import (
 type executorMessage struct {
 	// Deadline belongs to this private RPC, not the Host protocol or snapshot
 	// identity. Propagate its remaining budget, including time queued on mu.
-	Deadline int64             `json:"deadline,omitempty"`
-	ctx      context.Context   `json:"-"`
-	ID       uint64            `json:"id,omitempty"`
-	Reply    bool              `json:"reply,omitempty"`
-	Op       string            `json:"op,omitempty"`
-	Error    string            `json:"error,omitempty"`
-	Launch   *proto.LaunchSpec `json:"launch,omitempty"`
-	Request  *proto.Message    `json:"request,omitempty"`
-	PID      int               `json:"pid,omitempty"`
-	Code     int               `json:"code,omitempty"`
-	Signal   int               `json:"signal,omitempty"`
-	Token    string            `json:"token,omitempty"`
-	Epoch    uint64            `json:"epoch,omitempty"`
-	Reason   string            `json:"reason,omitempty"`
+	HookDeadline int64             `json:"hook_deadline,omitempty"` // earlier cutoff; a hook timeout is a confirmed RPC error
+	Deadline     int64             `json:"deadline,omitempty"`
+	ctx          context.Context   `json:"-"`
+	ID           uint64            `json:"id,omitempty"`
+	Reply        bool              `json:"reply,omitempty"`
+	Op           string            `json:"op,omitempty"`
+	Error        string            `json:"error,omitempty"`
+	Launch       *proto.LaunchSpec `json:"launch,omitempty"`
+	Request      *proto.Message    `json:"request,omitempty"`
+	PID          int               `json:"pid,omitempty"`
+	Code         int               `json:"code,omitempty"`
+	Signal       int               `json:"signal,omitempty"`
+	Token        string            `json:"token,omitempty"`
+	Epoch        uint64            `json:"epoch,omitempty"`
+	Reason       string            `json:"reason,omitempty"`
 }
 
 func (m executorMessage) context() context.Context {

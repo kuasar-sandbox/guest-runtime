@@ -328,7 +328,7 @@ CH exit. A primary restart does not restart systemd or replay `init`.
   over the PTY stream, and the guest terminal line discipline turns it into
   SIGINT for the application. Host sandbox termination or terminal escape uses
   the separate lifecycle controls ([sandbox lifecycle](https://github.com/kuasar-sandbox/sandboxer/blob/main/docs/runtime.md)).
-- The proposed quiesce.signal hook ([Quiesce handling](#quiesce)) is not implemented.
+- A declared main process or plugin can subscribe and acknowledge capture and release over the Guest-local lifecycle socket. See [Application lifecycle hooks](lifecycle-hooks.md).
 
 <a id="systemd-environments"></a>
 
@@ -1153,9 +1153,12 @@ The operation has the following ordering:
    cleanup. It closes forwarding targets and reverse connections, and clears
    cached accept listeners to wake parked `Accept` calls. All admitted session
    handlers, including setup before registration and final socket cleanup,
-   must finish. It then closes the primary MUX through the bounded
+   must finish. Inner waits for enrolled applications and, with systemd active,
+   the ordered helpers of `sandbox-quiesce.target`. A failed or missing required
+   acknowledgment prevents freeze. See [Application lifecycle hooks](lifecycle-hooks.md).
+   After successful preparation it closes the primary MUX through the bounded
    `MUX_CLOSE`/`MUX_CLOSE_ACK` handshake, with hard-close fallback, and leaves
-   output pumps parked for a later attach. Only then does it reply to the outer.
+   output pumps parked for a later attach before replying to the outer.
 4. **Outer drains reports and freezes the whole user environment.** After
    inner drain succeeds, `mem_report` is paused and any in-flight exchange is
    joined. With systemd active, the independent manager observer is paused and
@@ -1164,6 +1167,10 @@ The operation has the following ordering:
    report `frozen 1`. This includes the manager/executor, managed processes,
    independent systemd units and user-created descendants. No step after this point
    waits for an inner handler or an application-specific freeze endpoint.
+   For enrolled applications, inner passes outer a pidfd for the current process and
+   a handle to its acknowledged socket. After freeze and storage preparation,
+   outer checks these handles before the public acknowledgment. A process exit
+   or connection loss in the gap fails capture. The handles close with this request.
 5. **Outer drains mount work and prepares managed filesystems.** After
    confirmed freeze, it closes the outer autofs mount gate and waits for
    admitted assembly/projection operations and their `READY`/`FAIL` replies
@@ -1259,7 +1266,6 @@ shutdown clears a retained storage error. See
 
 | Action | Proposal |
 | --- | --- |
-| App-level quiesce hook | A proposed opt-in `quiesce.signal`, empty by default, would signal the app and wait a fixed window, proposed default 100 ms. Without completion ACK this does not establish application consistency; an unhandled signal can terminate the app. |
 | Reset `/tmp` tmpfs | Add a phase-1 tmpfs mount at `/tmp`, then MNT_DETACH and remount at quiesce. |
 | Close application-owned outbound connections | Requires an application protocol; managed forwarding teardown does not close arbitrary application fds. |
 
@@ -1267,6 +1273,12 @@ Quiesce does not close the outer vsock listener, terminate or signal the primary
 reset the RNG, or clean application logs. Recursive cgroup freezing, rather
 than SIGTERM or stdout backpressure, stops user execution. Restore-time RNG
 reseeding remains unimplemented.
+
+<a id="lifecycle-hooks"></a>
+
+### Application lifecycle hooks
+
+See [Application lifecycle hooks](lifecycle-hooks.md) for process admission, capture and release acknowledgments, the Go SDK and the systemd capture unit.
 
 <a id="restore-notifications"></a>
 
@@ -1642,7 +1654,7 @@ The last column describes whether the connection closes or upgrades.
 | Health probe | host→guest | `ping{id,t_send_ns}` → `pong{id,t_send_ns}` | Close | Host measures RTT, timeouts and failures ([Ping health probes](#health)). |
 | Memory report | guest→host | `mem_report{mem_report:{epoch,seq,mem_*}}` → `mem_report_ack` | Close | Guest observation; host validates epoch/seq and combines it with CH vm.info in the sandbox-local controller. |
 | Usage observation | host→guest | `usage_request{usage_request}` → `usage_response{usage_response}` | Reuse | New raw memory/filesystem reads only; Host alone accumulates ([Raw usage observations](#usage-observations)). |
-| Before capture | host→guest | `quiesce{skip_drop_caches}` → `quiesced{drop_caches_result}` | Close | Inner session/restart drain, then outer report drain, recursive `/sandbox` freeze and filesystem prep ([Quiesce handling](#quiesce)); Host requires control EOF and its own handler barriers before pause. |
+| Before capture | host→guest | `quiesce{skip_drop_caches}` → `quiesced{drop_caches_result}` | Close | Inner session/restart drain and lifecycle hooks, then outer report drain, recursive `/sandbox` freeze and filesystem prep ([Quiesce handling](#quiesce)); Host requires control EOF and its own handler barriers before pause. |
 | After restore | host→guest | `restore{epoch,wallclock_ns,network?}` → `restore_ack{epoch,stdio,app_state}` | MUX | After vCPUs resume, guest advances the report epoch, reopens the outer mount gate, clears the platform freeze request and reopens execution gates before ACK, then reconnects MUX and resumes reports. Host enables memory policy only after ACK/MUX setup. Clock/network updates are best-effort ([Timelines](#timelines)); launch/files/init/plugins are cold-only and not replayed. RNG reseeding is not implemented. |
 | MUX replacement | host→guest | `attach{epoch}` → `attach_ack{epoch,stdio,app_state}` | MUX | Reopen the outer mount gate and unconditionally clear the platform freeze request, including a pending, unconfirmed freeze. Close/drop old MUX and reopen execution gates before ACK, then attach the new connection. This covers same-process resume and failed-capture recovery; clearing the freeze request is idempotent for a live reconnect. Attach and VM resume are distinct operations. |
 | Execute command | host→guest | `exec{spec}` → `exec_ack{stdio}` | Independent MUX | Start a sibling command and wire its stdio; on completion send EXIT_STATUS then close ([Exec sessions (`sandbox-ctl exec`)](#exec-sessions) / [MUX graceful-close handshake](#mux-close)). Sessions can run concurrently. |
@@ -2234,7 +2246,7 @@ Other budgets are protocol constants or guest-side waits:
 | app_started | Guest sets 200 ms socket I/O timeouts after dial; dial has a separate 5 s retry budget. Host read uses timeouts.app_notify. | This is not a single 200 ms total dial+exchange deadline; raw AF_VSOCK uses per-I/O socket timeouts. |
 | app_exited | Same as app_started | Missing ACK does not prevent POWER_OFF. |
 | ping | timeouts.ping, default no forced bound; production profile 200 ms; capture drain at most 8 s | Ordinary failure updates ping stats; capture expiry cancels/joins and fails capture. Fatal threshold requires a bounded probe. |
-| quiesce | 8 s | Protocol budget for inner launch/exec/forward/MUX drain, outer report drain, recursive freeze, outer mount drain, managed `syncfs` and optional cache drop, in that order. Expiry fails the Host wait; it does not cancel a blocked kernel syscall or release the Guest lifecycle lock. |
+| quiesce | 8 s | Protocol budget for inner launch/exec/forward/MUX drain and capture hooks, outer report drain, recursive freeze, outer mount drain, managed `syncfs` and optional cache drop, in that order. Expiry fails the Host wait; it does not cancel a blocked kernel syscall or release the Guest lifecycle lock. |
 | restore | timeouts.restore, default no forced response bound | Connection setup waits for guest acceptance; pre-request EOF/reset retries can continue through the total budget or context cancellation, with each CONNECT/OK attempt bounded at 2 s or the shorter remaining budget. No replay after request write. Demand paging can lengthen restoration; connection then becomes MUX. |
 | attach | 5 s | Covers the replacement handshake; connection then becomes MUX. |
 | exec | 10 s | Guest forks/execs and resolves PATH before ACK. Handshake only; clear deadline for MUX command execution. |
@@ -2347,7 +2359,6 @@ existing resource controller.
 
 | Extension | When needed | Affected contract |
 |---|---|---|
-| App quiesce hook | Best-effort app preparation signal before freeze. The proposal lacks a completion ACK and cannot serve as a custom consistency barrier. | [Quiesce handling](#quiesce) extension table |
 | App stderr side channel | Pipe mode already separates stdout and stderr into distinct MUX streams and host sinks; no extra vsock channel is needed. PTY inherently merges them, so independent PTY stderr would require a different I/O contract. | [Application stdio and console wiring](#stdio) / [MUX sub-protocol](#mux-wire) |
 | Custom vmlinux | Features absent from the platform kernel, such as particular nested userfaultfd or user/net namespace needs. The platform kernel already includes cgroup cpu/memory/io/pids, NFS v3/v4 and FUSE. | sandbox-ctl boot.kernel: file://...; verify the actual kernel feature/config contract |
 | Custom sandbox-runtime | Special PID 1 or supervisor requirements, uncommon. | Preserve the guest ABI, architecture and artifact-identity requirements. A compatible read-only custom runtime can still share DAX pages; customization does not inherently disable sharing. |
