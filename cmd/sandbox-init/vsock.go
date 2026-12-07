@@ -520,7 +520,23 @@ func handleReverseConnNetwork(c *vsockConn, execution executionControl, shutdown
 		// PID 1 is frozen. Nothing after this RPC waits for an inner goroutine.
 		hookCtx, cancelHooks := context.WithDeadline(context.Background(), received.Add(quiesceHookBudget))
 		defer cancelHooks()
-		if err := quiesceExecutionAndMemoryReports(func() error { return execution.quiesce(hookCtx) }, guestMemReports); err != nil {
+		drain := func() error { return execution.quiesce(hookCtx) }
+		var watch *hookWatch
+		if client, ok := execution.(*executorClient); ok && usesLifecycleSocket(client.spec) {
+			watch, err = newHookWatch()
+			if err != nil {
+				_ = proto.WriteMessage(c, &proto.Message{Type: proto.TypeError, Msg: err.Error()})
+				return false
+			}
+			defer watch.close()
+			drain = func() error {
+				if err := client.quiesceWatching(hookCtx, int(watch.send.Fd())); err != nil {
+					return err
+				}
+				return watch.finish()
+			}
+		}
+		if err := quiesceExecutionAndMemoryReports(drain, guestMemReports); err != nil {
 			_ = proto.WriteMessage(c, &proto.Message{Type: proto.TypeError, Msg: err.Error()})
 			logf("reverse-channel: quiesce execution drain failed: %v", err)
 			return false
@@ -554,6 +570,12 @@ func handleReverseConnNetwork(c *vsockConn, execution executionControl, shutdown
 		// teardown barrier instead of leaving a half-closed 4-tuple in memory S.
 		if err := c.SetLinger(muxCloseLingerSec); err != nil {
 			logf("reverse-channel: quiesce SO_LINGER: %v (continuing)", err)
+		}
+		if watch != nil {
+			if err := watch.verify(); err != nil {
+				_ = proto.WriteMessage(c, &proto.Message{Type: proto.TypeError, Msg: err.Error()})
+				return false
+			}
 		}
 		if client, ok := execution.(*executorClient); ok {
 			if err := client.commitLifecycleResponse(); err != nil {

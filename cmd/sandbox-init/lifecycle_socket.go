@@ -53,7 +53,7 @@ func readHookPacket(c *net.UnixConn, pid int) (wire.Message, error) {
 	if err != nil {
 		return wire.Message{}, err
 	}
-	valid, credSeen := flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) == 0, false
+	valid, credSeen := flags&unix.MSG_CTRUNC == 0, false
 	for _, msg := range messages {
 		switch {
 		case msg.Header.Level == unix.SOL_SOCKET && msg.Header.Type == unix.SCM_CREDENTIALS:
@@ -75,11 +75,14 @@ func readHookPacket(c *net.UnixConn, pid int) (wire.Message, error) {
 	if !valid || !credSeen {
 		return wire.Message{}, errors.New("invalid lifecycle hook packet or sender credentials")
 	}
+	if flags&unix.MSG_TRUNC != 0 {
+		return wire.Message{}, wire.ErrProtocol
+	}
 	return wire.Decode(packet[:n])
 }
 
-func acknowledgeHookSubscription(c *net.UnixConn) error {
-	b, err := wire.Encode(wire.Message{Type: wire.Subscribed})
+func writeHookNonblocking(c *net.UnixConn, msg wire.Message) error {
+	b, err := wire.Encode(msg)
 	if err != nil {
 		return err
 	}

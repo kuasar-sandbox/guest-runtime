@@ -864,6 +864,8 @@ Quiesce 在 Host `/vm.pause` 前建立一致的 Guest 内存/文件系统捕获�
    外层写 `/sys/fs/cgroup/sandbox/cgroup.freeze=1`，等待 `cgroup.events`
    出现 `frozen 1`。范围包括 manager/executor、受管进程、独立 systemd units 和用户后代。此后不再等待
    内层 handler，也不调用应用专有 freeze 接口。
+   对本轮已确认的应用，内层向外层传递当前实例的 pidfd 和对应套接字的句柄。外层完成冻结与存储准备后，
+   在公开确认前检查这些句柄，期间的进程退出或断连均使捕获失败。请求结束即关闭临时句柄。
 5. **外层排空挂载操作并准备管理的文件系统。** 确认 freeze 后关闭外层 autofs 挂载门禁，
    等待已准入的组装、投影操作及其 `READY`/`FAIL` 回复全部完成。等待新 autofs packet
    的读取不持有此门禁。随后对每个已固定的管理可写文件系统调用 `syncfs(2)`，任意

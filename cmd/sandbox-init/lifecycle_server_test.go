@@ -300,3 +300,111 @@ func TestHookStartupDefaultAndEndpointCollision(t *testing.T) {
 		t.Fatalf("duplicate endpoint error = %v", err)
 	}
 }
+
+func TestHookUnacknowledgedPrepareIsReleased(t *testing.T) {
+	s := testHookServer(t)
+	s.registerProcess(os.Getpid(), true, "primary")
+	client := handshakeHook(t, s, wire.Subscribed)
+	life, stop := context.WithCancel(context.Background())
+	defer stop()
+	h := &lifecycleHooks{server: s, lifetime: life, stop: stop}
+	prepare, cancel := context.WithTimeout(context.Background(), 75*time.Millisecond)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- h.prepare(prepare) }()
+	q := receiveHook(t, client, wire.Quiesce)
+	if err := <-result; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("missing deadline: %v", err)
+	}
+	release, finish := context.WithTimeout(context.Background(), time.Second)
+	defer finish()
+	go func() { result <- h.release(release, false) }()
+	end := receiveHook(t, client, wire.Resume)
+	if end.ID != q.ID {
+		t.Fatal("resume must compensate dispatched but unacknowledged prepare")
+	}
+	sendHook(t, client, wire.Message{Type: wire.Ready, Event: wire.Resume, ID: q.ID})
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHookFanoutWaitsForEveryMember(t *testing.T) {
+	s := testHookServer(t)
+	// The credential tests exercise the reader. Inject its verified replies
+	// here to control ordering of three independent actors and their ACKs.
+	var participants []*hookParticipant
+	var peers []*net.UnixConn
+	for i := 1; i <= 3; i++ {
+		server, peer := hookSocketPair(t)
+		a := &hookParticipant{pid: i, role: "worker", subscribed: true, peer: server}
+		s.actors[i] = a
+		participants = append(participants, a)
+		peers = append(peers, peer)
+	}
+	r, err := s.begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	for _, event := range []string{wire.Quiesce, wire.Restore} {
+		go func() { result <- s.exchange(ctx, r, event) }()
+		// Every socket must receive its event before anyone acknowledges.
+		for _, p := range peers {
+			m := receiveHook(t, p, event)
+			if m.ID != r.id {
+				t.Fatalf("bad round %s", m.ID)
+			}
+		}
+		for _, a := range participants {
+			select {
+			case err := <-result:
+				t.Fatalf("completed before last member: %v", err)
+			default:
+			}
+			reply := wire.Message{Type: wire.Quiesced, ID: r.id}
+			if event == wire.Restore {
+				reply = wire.Message{Type: wire.Ready, ID: r.id, Event: wire.Restore}
+			}
+			s.mu.Lock()
+			s.reply(a, a.peer, reply)
+			s.reply(a, a.peer, reply)
+			s.mu.Unlock()
+		}
+		if err := <-result; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Race coverage: final registration and capture compete to publish the socket
+// to the roster. Both the client's receipt and the snapshot must agree.
+func TestRaceHookEnrollmentAndCapture(t *testing.T) {
+	for range 20 {
+		s := testHookServer(t)
+		pid := os.Getpid()
+		s.registerProcess(pid, true, "primary")
+		in, out := hookSocketPair(t)
+		s.admit(in)
+		sendHook(t, out, wire.Message{Type: wire.Subscribe})
+		nonce := receiveHook(t, out, wire.Challenge).Nonce
+		start := make(chan struct{})
+		roster := make(chan *hookRound, 1)
+		go func() { <-start; r, _ := s.begin(); roster <- r }()
+		close(start)
+		sendHook(t, out, wire.Message{Type: wire.Confirm, Nonce: nonce})
+		reply, err := wire.Read(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := <-roster
+		if r == nil || ((reply.Type != wire.Subscribed || len(r.members) != 1) && (reply.Type != wire.Busy || len(r.members) != 0)) {
+			t.Fatalf("registration = %s, roster = %+v", reply.Type, r)
+		}
+		s.complete(r)
+		out.Close()
+		s.close()
+	}
+}

@@ -37,6 +37,7 @@ type hookRound struct {
 	id      string
 	ending  string
 	failure error
+	failed  chan struct{}
 	members map[*hookParticipant]*hookMember
 }
 
@@ -99,7 +100,7 @@ func (s *hookServer) retire(pid int) {
 	}
 	s.mu.Unlock()
 	if p != nil {
-		_ = p.Close()
+		closeHookPeer(p)
 	}
 }
 
@@ -110,6 +111,7 @@ func (s *hookServer) disconnected(a *hookParticipant, p *net.UnixConn) {
 	a.peer = nil
 	if r := s.round; r != nil && r.ending == "" && r.members[a] != nil && r.failure == nil {
 		r.failure = fmt.Errorf("quiesce %s: %s pid %d disconnected", r.id, a.role, a.pid)
+		close(r.failed)
 	}
 	s.wake()
 }
@@ -130,7 +132,7 @@ func (s *hookServer) close() {
 		_ = s.listener.Close()
 	}
 	for _, c := range conns {
-		_ = c.Close()
+		closeHookPeer(c)
 	}
 }
 
@@ -159,10 +161,14 @@ func (s *hookServer) admit(c *net.UnixConn) {
 	s.mu.Unlock()
 	s.pids.RUnlock()
 	if !allowed {
-		_ = c.Close()
+		closeHookPeer(c)
 		return
 	}
 	go s.serve(c, a)
+}
+
+func hookProtocolError(c *net.UnixConn) {
+	_ = writeHookNonblocking(c, wire.Message{Type: wire.Error, Message: "invalid lifecycle hook packet or handshake"})
 }
 
 func (s *hookServer) serve(c *net.UnixConn, a *hookParticipant) {
@@ -175,11 +181,22 @@ func (s *hookServer) serve(c *net.UnixConn, a *hookParticipant) {
 		delete(s.connections, c)
 		s.disconnected(a, c)
 		s.mu.Unlock()
-		_ = c.Close()
+		closeHookPeer(c)
 	}()
 	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
 	first, err := readHookPacket(c, a.pid)
 	if err != nil || first.Type != wire.Subscribe {
+		if err == nil || errors.Is(err, wire.ErrProtocol) {
+			hookProtocolError(c)
+		}
+		return
+	}
+	s.pids.RLock()
+	s.mu.Lock()
+	current := !s.closed && s.actors[a.pid] == a
+	s.mu.Unlock()
+	s.pids.RUnlock()
+	if !current {
 		return
 	}
 	var entropy [16]byte
@@ -192,6 +209,9 @@ func (s *hookServer) serve(c *net.UnixConn, a *hookParticipant) {
 	}
 	confirmation, err := readHookPacket(c, a.pid)
 	if err != nil || confirmation.Type != wire.Confirm || confirmation.Nonce != nonce {
+		if err == nil || errors.Is(err, wire.ErrProtocol) {
+			hookProtocolError(c)
+		}
 		return
 	}
 	outcome := s.enroll(c, a)
@@ -204,7 +224,10 @@ func (s *hookServer) serve(c *net.UnixConn, a *hookParticipant) {
 	pending = false
 	for {
 		msg, err := readHookPacket(c, a.pid)
-		if err != nil {
+		if err != nil || (msg.Type != wire.Quiesced && msg.Type != wire.Ready && msg.Type != wire.Error) {
+			if err == nil || errors.Is(err, wire.ErrProtocol) {
+				hookProtocolError(c)
+			}
 			return
 		}
 		s.pids.RLock()
@@ -233,7 +256,7 @@ func (s *hookServer) enroll(c *net.UnixConn, a *hookParticipant) string {
 	if busy {
 		return wire.Busy
 	}
-	if err := acknowledgeHookSubscription(c); err != nil {
+	if err := writeHookNonblocking(c, wire.Message{Type: wire.Subscribed}); err != nil {
 		return ""
 	}
 	_ = c.SetDeadline(time.Time{})
@@ -269,6 +292,10 @@ func (s *hookServer) reply(a *hookParticipant, p *net.UnixConn, msg wire.Message
 			return
 		}
 		m.rejection = fmt.Errorf("%s %s: %s pid %d: %s", m.issued, r.id, a.role, a.pid, msg.Message)
+		if m.issued == wire.Quiesce && r.failure == nil {
+			r.failure = m.rejection
+			close(r.failed)
+		}
 	default:
 		return
 	}
@@ -287,7 +314,7 @@ func (s *hookServer) begin() (*hookRound, error) {
 		return nil, errors.New("another lifecycle hook round is pending")
 	}
 	s.next++
-	r := &hookRound{id: strconv.FormatUint(s.next, 10), members: make(map[*hookParticipant]*hookMember)}
+	r := &hookRound{id: strconv.FormatUint(s.next, 10), failed: make(chan struct{}), members: make(map[*hookParticipant]*hookMember)}
 	for _, a := range s.actors {
 		if !a.subscribed {
 			continue
@@ -379,7 +406,7 @@ func (s *hookServer) exchangeMember(ctx context.Context, r *hookRound, m *hookMe
 			_ = p.SetWriteDeadline(time.Time{})
 			sent = p
 			if err != nil {
-				_ = p.Close()
+				closeHookPeer(p)
 				if event == wire.Quiesce {
 					return err
 				}
@@ -431,4 +458,12 @@ func runHookTasks(ctx context.Context, failFast bool, tasks []func(context.Conte
 		}
 	}
 	return first
+}
+
+// shutdown applies to every reference, including the outer's short-lived
+// capture watch. A revoked client observes EOF immediately and can reconnect.
+func closeHookPeer(c *net.UnixConn) {
+	_ = c.CloseRead()
+	_ = c.CloseWrite()
+	_ = c.Close()
 }

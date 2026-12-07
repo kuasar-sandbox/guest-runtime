@@ -1167,6 +1167,10 @@ The operation has the following ordering:
    report `frozen 1`. This includes the manager/executor, managed processes,
    independent systemd units and user-created descendants. No step after this point
    waits for an inner handler or an application-specific freeze endpoint.
+   For enrolled applications, inner passes outer a pidfd for the current process and
+   a handle to its acknowledged socket. After freeze and storage preparation,
+   outer checks these handles before the public acknowledgment. A process exit
+   or connection loss in the gap fails capture. The handles close with this request.
 5. **Outer drains mount work and prepares managed filesystems.** After
    confirmed freeze, it closes the outer autofs mount gate and waits for
    admitted assembly/projection operations and their `READY`/`FAIL` replies

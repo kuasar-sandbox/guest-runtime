@@ -132,10 +132,13 @@ func (p *peer) start(handle Handler) *Subscription {
 	return r.sub
 }
 
-func TestCancelledPrepareJoinsBeforeResume(t *testing.T) {
+// The preparing callback and release handler share preparedExit. The SDK must
+// join the cancelled callback before the release handler reads its state.
+func TestRaceCancelledPrepareJoinsBeforeResume(t *testing.T) {
 	p := newPeer(t)
 	started, cancelled, allowExit := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	var preparedExit, resumed atomic.Int32
+	var preparedExit bool
+	var resumed atomic.Int32
 	sub := p.start(func(ctx context.Context, e Event) error {
 		switch e {
 		case Event{Quiesce, "a"}:
@@ -146,10 +149,10 @@ func TestCancelledPrepareJoinsBeforeResume(t *testing.T) {
 			case <-allowExit:
 			case <-p.ctx.Done():
 			}
-			preparedExit.Add(1)
+			preparedExit = true
 			return ctx.Err()
 		case Event{Resume, "a"}:
-			if preparedExit.Load() != 1 {
+			if !preparedExit {
 				return errors.New("preparation still running")
 			}
 			resumed.Add(1)

@@ -32,11 +32,19 @@ type lifecycleHooks struct {
 	unit   *systemdQuiesceRound
 }
 
-func openLifecycleHooks(spec *proto.LaunchSpec, pids *sync.RWMutex) (*lifecycleHooks, error) {
+func usesLifecycleSocket(spec *proto.LaunchSpec) bool {
+	if spec == nil {
+		return false
+	}
 	enabled := spec.LifecycleHook
 	for _, plugin := range spec.Plugins {
 		enabled = enabled || plugin.LifecycleHook
 	}
+	return enabled
+}
+
+func openLifecycleHooks(spec *proto.LaunchSpec, pids *sync.RWMutex) (*lifecycleHooks, error) {
+	enabled := usesLifecycleSocket(spec)
 	systemd := systemdEnabled(spec)
 	if !enabled && !systemd {
 		return nil, nil
@@ -124,11 +132,29 @@ func (h *lifecycleHooks) prepare(ctx context.Context) error {
 	}
 	ctx, cancel := h.stageContext(ctx)
 	defer cancel()
-	if err := runHookTasks(ctx, true, tasks); err != nil {
-		return err
+	// A member can disappear after its QUIESCED while systemd is still
+	// preparing. Cancel the transaction promptly and join its cleanup.
+	if h.systemd && h.round != nil {
+		monitored, stopOnDisconnect := context.WithCancel(ctx)
+		ctx = monitored
+		defer stopOnDisconnect()
+		failed := h.round.failed
+		go func() {
+			select {
+			case <-ctx.Done():
+			case <-failed:
+				stopOnDisconnect()
+			}
+		}()
 	}
+	err := runHookTasks(ctx, true, tasks)
 	if h.server != nil {
-		return h.server.prepared(h.round)
+		if failure := h.server.prepared(h.round); failure != nil {
+			return failure
+		}
+	}
+	if err != nil {
+		return err
 	}
 	return h.lifetime.Err()
 }

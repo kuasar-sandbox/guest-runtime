@@ -248,14 +248,16 @@ func (c *executorClient) runSession(conn *vsockConn, req *proto.Message) (bool, 
 	return c.transfer(ctx, executorMessage{Op: "session", Request: req}, conn)
 }
 
-func (c *executorClient) quiesce(ctx context.Context) error {
+func (c *executorClient) quiesce(ctx context.Context) error { return c.quiesceWatching(ctx, -1) }
+
+func (c *executorClient) quiesceWatching(ctx context.Context, watch int) error {
 	c.admission.Lock()
 	defer c.admission.Unlock()
 	if c.stopping.Load() {
 		return errors.New("cannot quiesce a stopping environment")
 	}
 	c.paused = true
-	_, err := c.link.request(executorMessage{Op: "quiesce", HookDeadline: hookDeadline(ctx)}, -1)
+	_, err := c.link.request(executorMessage{Op: "quiesce", HookDeadline: hookDeadline(ctx)}, watch)
 	if err == nil && c.systemd != nil {
 		err = c.systemd.observer.Load().request(true)
 	}
@@ -418,7 +420,7 @@ func (e *innerExecutor) handle(msg executorMessage, fd *int) (executorMessage, e
 	case "quiesce":
 		ctx, cancel := msg.hookContext(quiesceHookBudget)
 		defer cancel()
-		return executorMessage{}, sup.quiesce(ctx)
+		return executorMessage{}, sup.quiesceWatching(ctx, *fd)
 	case "restore", "attach":
 		ctx := msg.context()
 		if err := ctx.Err(); err != nil {
@@ -516,7 +518,9 @@ func (s *supervisorState) runSession(c *vsockConn, req *proto.Message) (bool, er
 	return true, nil
 }
 
-func (s *supervisorState) quiesce(ctx context.Context) error {
+func (s *supervisorState) quiesce(ctx context.Context) error { return s.quiesceWatching(ctx, -1) }
+
+func (s *supervisorState) quiesceWatching(ctx context.Context, watch int) error {
 	s.sessionMu.Lock()
 	s.sessionsPaused = true
 	s.sessionMu.Unlock()
@@ -529,6 +533,9 @@ func (s *supervisorState) quiesce(ctx context.Context) error {
 	s.sessions.Wait()
 	if err := s.hooks.prepare(ctx); err != nil {
 		return err
+	}
+	if err := s.hooks.exportWatch(ctx, watch); err != nil {
+		return fmt.Errorf("quiesce participant watch: %w", err)
 	}
 	s.bridge.closeLiveMUX()
 	return nil

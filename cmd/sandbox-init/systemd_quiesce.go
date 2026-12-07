@@ -86,7 +86,9 @@ func (r *systemdQuiesceRound) Prepare(ctx context.Context) error {
 		if err := waitSystemdTargetJob(ctx, signals, systemdQuiesceTarget, anchor.Path); err != nil {
 			return err
 		}
-		// Before=target orders all participating helpers before anchor success.
+		if err := verifyCaptureHelpers(ctx, p, related); err != nil {
+			return err
+		}
 		r.jobs = nil
 		return nil
 	})
@@ -111,6 +113,91 @@ func captureJobSettled(queued, stopping bool, state string) bool {
 		return false
 	}
 	return state == "inactive" || state == "failed" || (!stopping && state == "active")
+}
+
+type captureServiceProcess struct {
+	Cgroup  string
+	PID     uint32
+	Command string
+}
+
+type captureUnitReader interface {
+	properties(context.Context, dbus.ObjectPath, string) (map[string]dbus.Variant, error)
+	property(context.Context, dbus.ObjectPath, string, string) (dbus.Variant, error)
+	captureProcesses(context.Context, string) ([]captureServiceProcess, error)
+}
+
+func (p *systemdPeer) captureProcesses(ctx context.Context, unit string) ([]captureServiceProcess, error) {
+	var processes []captureServiceProcess
+	manager := p.bus.Object("org.freedesktop.systemd1", "/org/freedesktop/systemd1")
+	err := manager.CallWithContext(ctx, systemdManagerAPI+"GetUnitProcesses", 0, unit).Store(&processes)
+	return processes, err
+}
+
+// systemd can enter failed or inactive with processes still alive after a stop
+// timeout. GetUnitProcesses includes descendants and the main/control PIDs.
+// Only a dedicated oneshot promises to leave no work running. A missing unit
+// is also drained: systemd does not garbage collect units with populated cgroups.
+func captureServiceStatus(ctx context.Context, p captureUnitReader, job captureSystemdJob, queued, stopping bool) (dedicated, settled bool, err error) {
+	props, err := p.properties(ctx, job.UnitPath, systemdUnitAPI)
+	if missingCaptureUnit(err) {
+		return false, !queued, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	state, ok := props["ActiveState"].Value().(string)
+	if !ok || state == "" {
+		return false, false, fmt.Errorf("missing active state for %s", job.Unit)
+	}
+	settled = captureJobSettled(queued, stopping, state)
+	partOf, ok := props["PartOf"].Value().([]string)
+	if !ok {
+		return false, false, fmt.Errorf("missing PartOf for %s", job.Unit)
+	}
+	if !slices.Contains(partOf, systemdQuiesceTarget) {
+		return false, settled, nil
+	}
+	value, err := p.property(ctx, job.UnitPath, "org.freedesktop.systemd1.Service", "Type")
+	if missingCaptureUnit(err) {
+		return false, !queued, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	kind, ok := value.Value().(string)
+	if !ok || kind == "" {
+		return false, false, fmt.Errorf("missing service type for %s", job.Unit)
+	}
+	if kind != "oneshot" || !settled {
+		return kind == "oneshot", settled, nil
+	}
+	processes, err := p.captureProcesses(ctx, job.Unit)
+	if missingCaptureUnit(err) {
+		return true, true, nil
+	}
+	if err != nil {
+		return true, false, fmt.Errorf("enumerate quiesce helper %s processes: %w", job.Unit, err)
+	}
+	return true, len(processes) == 0, nil
+}
+
+// Before=target orders the jobs, but a failed optional service can leave
+// processes behind even when the target itself reports success.
+func verifyCaptureHelpers(ctx context.Context, p captureUnitReader, jobs []captureSystemdJob) error {
+	for _, job := range jobs {
+		if !strings.HasSuffix(job.Unit, ".service") {
+			continue
+		}
+		dedicated, settled, err := captureServiceStatus(ctx, p, job, false, false)
+		if err != nil {
+			return err
+		}
+		if dedicated && !settled {
+			return fmt.Errorf("quiesce helper %s has unfinished work after target completion", job.Unit)
+		}
+	}
+	return nil
 }
 
 // The outer lifecycle lock serializes attach with the completion of Prepare.
@@ -144,30 +231,15 @@ func (r *systemdQuiesceRound) Settle(ctx context.Context) error {
 				if !strings.HasSuffix(job.Unit, ".service") {
 					continue
 				}
-				props, err := p.properties(ctx, job.UnitPath, systemdUnitAPI)
-				if missingCaptureUnit(err) {
-					continue
-				}
+				dedicated, settled, err := captureServiceStatus(ctx, p, job, queued, stopping[job.Unit])
 				if err != nil {
 					return err
 				}
-				state, ok := props["ActiveState"].Value().(string)
-				if !ok || state == "" {
-					return fmt.Errorf("missing active state for %s", job.Unit)
-				}
-				if captureJobSettled(queued, stopping[job.Unit], state) {
+				if settled {
 					continue
 				}
 				busy = true
-				partOf, _ := props["PartOf"].Value().([]string)
-				if stopping[job.Unit] || !slices.Contains(partOf, systemdQuiesceTarget) {
-					continue
-				}
-				kind, err := p.property(ctx, job.UnitPath, "org.freedesktop.systemd1.Service", "Type")
-				if err != nil {
-					return err
-				}
-				if kind.Value() == "oneshot" {
+				if dedicated && !stopping[job.Unit] {
 					if err := manager.CallWithContext(ctx, systemdManagerAPI+"StopUnit", 0, job.Unit, "replace").Err; err != nil {
 						return fmt.Errorf("stop quiesce helper %s: %w", job.Unit, err)
 					}

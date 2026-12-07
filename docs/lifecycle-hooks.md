@@ -1,3 +1,5 @@
+[English](lifecycle-hooks.md) | [简体中文](lifecycle-hooks_zh.md)
+
 # Application lifecycle hooks
 
 A snapshot can contain an application whose writes are paused and whose in-flight operations have drained. A subscriber controls that boundary in its own process. A foreground systemd helper can also perform bounded preparation before freeze. The two mechanisms may run concurrently.
@@ -24,6 +26,8 @@ Go applications import `github.com/kuasar-sandbox/guest-runtime/pkg/lifecyclehoo
 | `Restore` | Refresh resources that must belong to this particular restored instance, then release its fence. Multiple restores of one snapshot each run this operation. |
 
 The SDK serializes callbacks. A release can arrive while preparation is still running. Respond to context cancellation, stop and join work started by the handler, and allow cleanup after partial preparation. A round ID correlates packets within an instance. Independent clones can have the same ID. An EOF, process-local timer or time spent in storage does not release the application fence. Required release errors keep the operation from reporting success. Support bounded, repeatable callbacks that do not need Host exec, MUX or forwarding.
+
+The local hook budget starts when outer reads the corresponding request. Preparation and source attach each have up to 3 seconds, and restored-instance release has up to 5 seconds. Earlier drain or thaw work consumes part of that time. A shorter Host timeout still applies. After successful preparation the subscription can remain idle across an arbitrarily long snapshot interval. Each release gets a fresh budget.
 
 ## Use a systemd preparation helper
 
