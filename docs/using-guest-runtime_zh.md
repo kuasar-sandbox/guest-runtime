@@ -151,7 +151,7 @@ manager 的资格要求，不要求所有工作负载二进制都使用 glibc。
 
 捕获已经冻结用户环境并同步受管根盘/数据盘 ext4 文件系统。Guest 全局 `sync`、手工清缓存循环和
 外部 `fsfreeze` 脚本不是平台捕获屏障的前提。应用仍负责与外部数据库、租约及远程服务的一致性；
-[quiesce 契约](guest-abi_zh.md#quiesce)没有增加通用应用快照前钩子。受管 `syncfs` 错误会使捕获
+可通过[生命周期 SDK 或 systemd 捕获钩子](lifecycle-hooks_zh.md)在冻结前准备并确认完成。受管 `syncfs` 错误会使捕获
 失败，并在该代 Guest 中持续记录；后续一次 `sync` 成功不会清除它。
 
 ### 异步应用通知

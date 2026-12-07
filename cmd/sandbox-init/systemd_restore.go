@@ -42,13 +42,17 @@ func (p *systemdPeer) restartRestoreTarget(ctx context.Context) error {
 }
 
 func waitSystemdRestoreJob(ctx context.Context, signals <-chan *dbus.Signal, job dbus.ObjectPath) error {
+	return waitSystemdTargetJob(ctx, signals, systemdRestoreTarget, job)
+}
+
+func waitSystemdTargetJob(ctx context.Context, signals <-chan *dbus.Signal, target string, job dbus.ObjectPath) error {
 	for {
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("wait %s: %w", systemdRestoreTarget, ctx.Err())
+			return fmt.Errorf("wait %s: %w", target, ctx.Err())
 		case sig, ok := <-signals:
 			if !ok {
-				return fmt.Errorf("%s: systemd connection closed", systemdRestoreTarget)
+				return fmt.Errorf("%s: systemd connection closed", target)
 			}
 			if sig == nil || sig.Path != "/org/freedesktop/systemd1" || sig.Name != "org.freedesktop.systemd1.Manager.JobRemoved" || len(sig.Body) != 4 {
 				continue
@@ -56,11 +60,11 @@ func waitSystemdRestoreJob(ctx context.Context, signals <-chan *dbus.Signal, job
 			path, pathOK := sig.Body[1].(dbus.ObjectPath)
 			unit, unitOK := sig.Body[2].(string)
 			result, resultOK := sig.Body[3].(string)
-			if !pathOK || path != job || !unitOK || unit != systemdRestoreTarget {
+			if !pathOK || path != job || !unitOK || unit != target {
 				continue
 			}
 			if !resultOK || result != "done" {
-				return fmt.Errorf("%s job %s: %v", systemdRestoreTarget, job, sig.Body[3])
+				return fmt.Errorf("%s job %s: %v", target, job, sig.Body[3])
 			}
 			// Do not publish success when cancellation raced the final signal.
 			return ctx.Err()

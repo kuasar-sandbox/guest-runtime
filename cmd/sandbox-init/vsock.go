@@ -375,6 +375,7 @@ func handleReverseConnNetwork(c *vsockConn, execution executionControl, shutdown
 		logf("reverse-channel: read: %v", err)
 		return false
 	}
+	received := time.Now()
 	switch req.Type {
 	case proto.TypeQuiesce, proto.TypeRestore, proto.TypeAttach:
 		managementLifecycle.Lock()
@@ -466,7 +467,7 @@ func handleReverseConnNetwork(c *vsockConn, execution executionControl, shutdown
 			return false
 		}
 		logf("reverse-channel: restore mem_report epoch=%d", reportEpoch)
-		handed, err := finishReattach(c, execution, req.Epoch, true, thaw)
+		handed, err := finishReattach(c, execution, req.Epoch, true, received, thaw)
 		if err != nil {
 			logf("reverse-channel: %v", err)
 			return handed
@@ -489,7 +490,7 @@ func handleReverseConnNetwork(c *vsockConn, execution executionControl, shutdown
 		// Quiesce drains and pauses guest→host memory observations before the
 		// VM freeze. Attach resumes the same live epoch; a true restore instead
 		// advances the epoch in the TypeRestore branch above.
-		handed, err := finishReattach(c, execution, req.Epoch, false, thaw)
+		handed, err := finishReattach(c, execution, req.Epoch, false, received, thaw)
 		if err != nil {
 			logf("reverse-channel: %v", err)
 			return handed
@@ -517,7 +518,10 @@ func handleReverseConnNetwork(c *vsockConn, execution executionControl, shutdown
 		logf("reverse-channel: quiesce — drain execution, freeze and prepare storage")
 		// All inner-owned sessions and launch admission must settle before its
 		// PID 1 is frozen. Nothing after this RPC waits for an inner goroutine.
-		if err := quiesceExecutionAndMemoryReports(execution.quiesce, guestMemReports); err != nil {
+		hookCtx, cancelHooks := context.WithDeadline(context.Background(), received.Add(quiesceHookBudget))
+		defer cancelHooks()
+		if err := quiesceExecutionAndMemoryReports(func() error { return execution.quiesce(hookCtx) }, guestMemReports); err != nil {
+			_ = proto.WriteMessage(c, &proto.Message{Type: proto.TypeError, Msg: err.Error()})
 			logf("reverse-channel: quiesce execution drain failed: %v", err)
 			return false
 		}
@@ -574,7 +578,7 @@ func handleReverseConnNetwork(c *vsockConn, execution executionControl, shutdown
 
 // finishReattach is the thaw/ACK/MUX boundary. The narrow thaw seam also lets
 // socket tests hold this boundary without freezing the test process's cgroup.
-func finishReattach(c *vsockConn, execution executionControl, epoch uint32, newHost bool, thaw func() error) (_ bool, err error) {
+func finishReattach(c *vsockConn, execution executionControl, epoch uint32, newHost bool, received time.Time, thaw func() error) (_ bool, err error) {
 	ack, operation := proto.TypeAttachAck, "attach"
 	if newHost {
 		ack, operation = proto.TypeRestoreAck, "restore"
@@ -607,7 +611,10 @@ func finishReattach(c *vsockConn, execution executionControl, epoch uint32, newH
 	}
 	// Only after thaw can the inner acknowledge its local readiness. This
 	// includes opening exec gates before the Host can act on the ACK.
-	if err := execution.prepareReattach(newHost); err != nil {
+	hookCtx, cancelHooks := context.WithTimeout(context.Background(), reattachHookBudget(newHost)-time.Since(received))
+	defer cancelHooks()
+	if err := execution.prepareReattach(hookCtx, newHost); err != nil {
+		_ = proto.WriteMessage(c, &proto.Message{Type: proto.TypeError, Msg: err.Error()})
 		return false, fmt.Errorf("%s readiness: %w", operation, err)
 	}
 	spec := execution.stdioSpec()

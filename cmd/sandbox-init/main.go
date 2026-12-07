@@ -646,7 +646,15 @@ type supervisorState struct {
 	execReg        *execRegistry     // exec-session child reaping + quiesce gating
 	connReg        *connRegistry     // port-forward session tracking + quiesce teardown
 	acceptLn       *acceptListeners  // accept-mode (`LOCAL::TARGET`) guest listener cache
-	pluginReg      *pluginRegistry   // companion-process (launch.plugin[]) supervision
+	hooks          *lifecycleHooks
+	pluginReg      *pluginRegistry // companion-process (launch.plugin[]) supervision
+}
+
+func (s *supervisorState) registerPrimary(pid int) {
+	s.appPid.Store(int64(pid))
+	if s.hooks != nil {
+		s.hooks.server.registerProcess(pid, s.spec.LifecycleHook, "primary")
+	}
 }
 
 // phase3Supervise reaps children. The user app's exit applies launch.restart
@@ -669,6 +677,9 @@ func phase3Supervise(s *supervisorState, b *consoleBridge, sigCh chan os.Signal)
 			for {
 				s.primaryMu.Lock()
 				pid, status, wasExec, err := s.execReg.reapChild()
+				if pid > 0 && s.hooks != nil {
+					s.hooks.server.retire(pid)
+				}
 				wasPrimary := pid > 0 && int64(pid) == s.appPid.Load()
 				if wasPrimary {
 					s.appPid.Store(0)
@@ -695,6 +706,7 @@ func phase3Supervise(s *supervisorState, b *consoleBridge, sigCh chan os.Signal)
 			}
 		case syscall.SIGTERM, syscall.SIGINT:
 			s.shutdown.Store(true) // stop any in-flight app restart from re-forking
+			s.hooks.close()
 			if systemdEnabled(s.spec) {
 				notifyEnvironmentStopping("service-signal")
 			}
@@ -758,6 +770,7 @@ func handleAppExit(status syscall.WaitStatus, s *supervisorState, b *consoleBrid
 		go restartApp(s, b, delay)
 		return false
 	}
+	s.hooks.close()
 	logf("app exited code=%d signal=%d (restart=%s) — draining MUX, notifying host, rebooting", code, sig, s.spec.Restart)
 	if systemdEnabled(s.spec) {
 		notifyEnvironmentStopping("primary-terminal")
@@ -841,7 +854,7 @@ func (s *supervisorState) launchRestart(b *consoleBridge) (int, int, error) {
 		// Register the new primary before the helper leaves its initial start
 		// gate, so even a namespace/setup failure is classified by the sole
 		// SIGCHLD reaper as this app attempt.
-		s.appPid.Store(int64(pid))
+		s.registerPrimary(pid)
 		return nil
 	})
 	if err == nil {

@@ -65,7 +65,7 @@ func TestLifecycleRestoreAndAttachUseDistinctPrivateOperations(t *testing.T) {
 			return executorMessage{}, nil
 		})
 		c := &executorClient{link: outer, paused: true}
-		if err := c.prepareReattach(restored); err != nil || c.paused {
+		if err := c.prepareReattach(context.Background(), restored); err != nil || c.paused {
 			t.Fatalf("prepare: %v", err)
 		}
 	}

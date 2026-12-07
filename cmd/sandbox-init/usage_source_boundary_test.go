@@ -64,7 +64,7 @@ func TestRaceUsageSourceLateResultAcrossConnectionAndReattach(t *testing.T) {
 				if mode == "failed-attach-retry" {
 					guest, _ := usageSocketPair(t)
 					injected := errors.New("injected thaw failure")
-					handed, err := finishReattach(guest, sup, 1, false, func() error { return injected })
+					handed, err := finishReattach(guest, sup, 1, false, time.Now(), func() error { return injected })
 					if handed || !errors.Is(err, injected) || reads.Load() != 1 {
 						t.Fatalf("failed reattach: handed=%t err=%v starts=%d", handed, err, reads.Load())
 					}
@@ -72,7 +72,7 @@ func TestRaceUsageSourceLateResultAcrossConnectionAndReattach(t *testing.T) {
 				}
 				newHost := mode == "restore"
 				guest, host := usageSocketPair(t)
-				handed, err := finishReattach(guest, sup, 2, newHost, func() error { return nil })
+				handed, err := finishReattach(guest, sup, 2, newHost, time.Now(), func() error { return nil })
 				if err != nil || !handed {
 					t.Fatalf("reattach: handed=%t err=%v", handed, err)
 				}

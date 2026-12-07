@@ -32,6 +32,7 @@ The repository is one component repository even though it publishes two release-
 | Path | Purpose |
 | --- | --- |
 | `cmd/sandbox-init` | Outer Guest management, direct execution and systemd integration, from one binary |
+| [`pkg/lifecyclehook`](docs/lifecycle-hooks.md) | Go SDK for application capture and release acknowledgments |
 | `pkg/guestabi` | Shared control, MUX and forward protocol packages consumed by Host and Guest |
 | `cmd/flatten-ctl` | OCI or directory to deterministic EROFS image builder, using shared `accelerator` packages |
 | `native-deps/` | Guest VMLinux/Envd/systemd inputs, patch trees and native maintenance |

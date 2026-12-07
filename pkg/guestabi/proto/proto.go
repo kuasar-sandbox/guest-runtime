@@ -163,6 +163,8 @@ type LaunchSpec struct {
 	// RestoreSignal is delivered to the live main process on memory restore.
 	// 0 means unsubscribed; it never falls back to StopSignal.
 	RestoreSignal int `json:"restore_signal,omitempty"`
+	// LifecycleHook permits this process to subscribe to Guest lifecycle events.
+	LifecycleHook bool `json:"lifecycle_hook,omitempty"`
 	// StopGraceSec is how long to wait after StopSignal before SIGKILL.
 	// 0 → guest default (10 s).
 	StopGraceSec int `json:"stop_grace_sec,omitempty"`
@@ -249,6 +251,8 @@ type PluginSpec struct {
 	Restart string            `json:"restart,omitempty"`
 	// RestoreSignal independently subscribes this plugin; 0 means no signal.
 	RestoreSignal int `json:"restore_signal,omitempty"`
+	// LifecycleHook permits this process to subscribe to Guest lifecycle events.
+	LifecycleHook bool `json:"lifecycle_hook,omitempty"`
 }
 
 // NetworkSpec is the resolved guest IP-layer config sandbox-init applies

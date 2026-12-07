@@ -40,6 +40,7 @@ func (p *pluginProc) policy() string {
 // new launches (a snapshot must not fork an unfrozen process); closed stops all
 // restarts at shutdown.
 type pluginRegistry struct {
+	hooks     *hookServer
 	mu        sync.Mutex
 	launches  sync.WaitGroup // Add is synchronized with closing admission under mu
 	byPID     map[int]*pluginProc
@@ -74,6 +75,12 @@ func (r *pluginRegistry) launch(p *pluginProc) {
 	defer r.launches.Done()
 
 	pid, err := startPluginProcess(p.spec, func(pid int) error {
+		// Wait4 drops the kernel PID before the supervisor retires its old
+		// registration. Serialize a recycled PID with that retirement.
+		if r.hooks != nil {
+			r.hooks.pids.RLock()
+			defer r.hooks.pids.RUnlock()
+		}
 		// Register before the helper leaves its start gate. The global reaper
 		// can therefore classify even a namespace/mount/final-exec failure.
 		r.mu.Lock()
@@ -81,6 +88,7 @@ func (r *pluginRegistry) launch(p *pluginProc) {
 		p.pending = false
 		p.launchFailed = false
 		r.byPID[pid] = p
+		r.hooks.registerProcess(pid, p.spec.LifecycleHook, "plugin "+p.spec.Exec)
 		r.mu.Unlock()
 		return nil
 	}, func(pid int) {

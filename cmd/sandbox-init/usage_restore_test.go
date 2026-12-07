@@ -199,7 +199,7 @@ func TestUsageReattachAdmitsBeforeAckAndKeepsSourceSlots(t *testing.T) {
 				wantErr := errors.New("thaw failed")
 				go func() {
 					defer close(finished)
-					handed, finishErr = finishReattach(guest, sup, 19, newHost, func() error {
+					handed, finishErr = finishReattach(guest, sup, 19, newHost, time.Now(), func() error {
 						close(thawStarted)
 						<-releaseThaw
 						if failThaw {
@@ -291,7 +291,7 @@ func TestUsageReattachAckFailurePreservesPriorAdmission(t *testing.T) {
 			_ = host.shutdown()
 			_ = host.Close()
 			thawed := false
-			handed, err := finishReattach(guest, sup, 19, !live, func() error {
+			handed, err := finishReattach(guest, sup, 19, !live, time.Now(), func() error {
 				thawed = true
 				return nil
 			})
@@ -349,7 +349,7 @@ func testUsageOlderAttachFailureAfterRetry(t *testing.T, failRetry bool) {
 	wantErr := errors.New("older thaw failed late")
 	go func() {
 		defer close(finished)
-		_, firstErr = finishReattach(firstGuest, sup, 1, false, func() error {
+		_, firstErr = finishReattach(firstGuest, sup, 1, false, time.Now(), func() error {
 			close(started)
 			<-release
 			return wantErr
@@ -367,7 +367,7 @@ func testUsageOlderAttachFailureAfterRetry(t *testing.T, failRetry bool) {
 	closeUsageTestMUX(t, bridge, firstHost)
 	bridge.closeLiveMUX()
 	secondGuest, secondHost := usageSocketPair(t)
-	handed, err := finishReattach(secondGuest, sup, 2, false, func() error {
+	handed, err := finishReattach(secondGuest, sup, 2, false, time.Now(), func() error {
 		if failRetry {
 			return wantErr
 		}

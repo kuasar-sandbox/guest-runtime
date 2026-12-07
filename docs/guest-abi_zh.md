@@ -244,7 +244,7 @@ CH 正常退出不能覆盖环境失败或缺失的必要终止事实。Primary 
 - tty 模式 host 终端 raw 时，Ctrl-C（0x03）按字节经 MUX PTY 送入 guest，
   由 guest line discipline 转成应用 SIGINT。Host 停 sandbox 或 terminal escape 是另一路径
   （[sandbox 生命周期](https://github.com/kuasar-sandbox/sandboxer/blob/main/docs/runtime_zh.md)）。
-- quiesce.signal（[quiesce 处理](#quiesce)）是未实现提案。
+- 显式声明的主程序或 plugin 可通过 Guest 本地套接字订阅捕获与恢复事件，并确认处理完成。见[应用生命周期钩子](lifecycle-hooks_zh.md)。
 
 <a id="systemd-environments"></a>
 
@@ -856,8 +856,9 @@ Quiesce 在 Host `/vm.pause` 前建立一致的 Guest 内存/文件系统捕获�
    启动；拒绝新执行会话；杀死在途 exec helper，join 完整 fork/MUX/socket 清理。
    关闭转发目标和反向连接，清空缓存 accept listener，唤醒挂起的 `Accept`。
    所有已准入 session handler 都必须完成，包括登记前的 setup 与最后的 socket 清理。
-   然后经有界 `MUX_CLOSE`/`MUX_CLOSE_ACK` 关闭 primary MUX，失败时硬关闭，输出
-   pump 等待后续 attach。完成这些工作之后才回复外层。
+   内层等待已订阅进程确认准备完成，systemd 环境同时等待有序的 `sandbox-quiesce.target` helper。两条路径成功后，
+   经有界 `MUX_CLOSE`/`MUX_CLOSE_ACK` 关闭 primary MUX，失败时硬关闭，输出
+   pump 等待后续 attach。此时内层才向外层确认。见[应用生命周期钩子](lifecycle-hooks_zh.md)。
 4. **外层排空报告并冻结整个用户环境。** 内层确认排空后，暂停 `mem_report` 并 join
    在途交换。Systemd 激活时还暂停并 join 独立 manager observer，保存剩余健康预算。
    外层写 `/sys/fs/cgroup/sandbox/cgroup.freeze=1`，等待 `cgroup.events`
@@ -925,13 +926,18 @@ resume/reattach recovery，成功后才继续运行，否则终止失败恢复�
 
 | 动作 | 提议 |
 | --- | --- |
-| 应用 quiesce hook | 拟议 `quiesce.signal` 默认空，显式配置后通知应用并等待固定窗口，拟议默认 100 ms；没有完成 ACK 不构成应用一致性屏障，未处理信号也可能终止应用。 |
 | 重置 `/tmp` tmpfs | 在阶段 1 增加 `/tmp` tmpfs 挂载，quiesce 时 MNT_DETACH 后重挂。 |
 | 关闭应用自己的出站连接 | 需要应用协议；管理的 forwarding teardown 不关闭应用的任意 fd。 |
 
 Quiesce 不关闭外层 vsock listener，不终止或发信号给 primary，不重置 RNG，也不清理
 应用日志。停止用户执行依靠递归 cgroup freezer，不依靠 SIGTERM 或 stdout 反压。
 恢复时 RNG 重播种仍未实现。
+
+<a id="lifecycle-hooks"></a>
+
+### 应用生命周期钩子
+
+[应用生命周期钩子](lifecycle-hooks_zh.md)说明了进程准入、捕获与恢复确认、Go SDK 和 systemd 捕获单元的集成方法。
 
 <a id="restore-notifications"></a>
 
@@ -1257,7 +1263,7 @@ vsock 端口固定 `5000`,**两个方向都复用同一端口号**,身份按方�
 | **健康探测** | host→guest | `ping{id, t_send_ns}` → `pong{id, t_send_ns}` | 关 | host 计 RTT / 超时 / 失败数([ping 健康探测](#health)) |
 | **mem 报告** | guest→host | `mem_report{mem_report:{epoch,seq,mem_*}}` → `mem_report_ack` | 关 | guest observation;host sandbox-local controller 验证 epoch/seq 后结合 CH `vm.info` |
 | **用量观测** | host→guest | `usage_request{usage_request}` → `usage_response{usage_response}` | 复用 | 只返回新的原始内存/文件系统观测, Host 唯一归并 ([原始 Usage 观测](#usage-observations)) |
-| **快照前** | host→guest | `quiesce{skip_drop_caches}` → `quiesced{drop_caches_result}` | 关 | 内层排空会话/restart，然后外层排空报告、递归冻结 `/sandbox` 并准备文件系统（[quiesce 处理](#quiesce)）；Host 还须控制连接 EOF 和自身 handler 屏障才可 pause。 |
+| **快照前** | host→guest | `quiesce{skip_drop_caches}` → `quiesced{drop_caches_result}` | 关 | 内层排空会话/restart 并等待生命周期钩子，然后外层排空报告、递归冻结 `/sandbox` 并准备文件系统（[quiesce 处理](#quiesce)）；Host 还须控制连接 EOF 和自身 handler 屏障才可 pause。 |
 | **恢复后** | host→guest | `restore{epoch, wallclock_ns, network?}` → `restore_ack{epoch,stdio,app_state}` | **升级 MUX** | 快照恢复 vCPU 起跑后 host 通知 guest;guest 先推进 mem-report epoch，重新开放外层挂载门禁、撤销平台冻结请求并开放执行 gate 后回 ACK，然后重连 MUX 并恢复报告。Host 在 ACK+MUX 前不启用 memory policy。clock/network 更新是 best-effort，失败也可能发 ACK；thaw 失败不发 ACK，也不开放已暂停的执行 gate（[时序](#timelines)）。`launch`/files/init/plugin 是 cold-only 配置,恢复时不重放。**RNG 重播种未实现** |
 | **MUX 重连** | host→guest | `attach{epoch}` → `attach_ack{epoch,stdio,app_state}` | **升级 MUX** | 重新开放外层挂载门禁，无条件撤销平台冻结请求，包括尚未确认的冻结。有界尝试关闭/硬丢旧 MUX，开放执行 gate 后发 ACK，再接上新连接。涵盖同进程 resume 和失败 capture recovery；普通运行中重连时撤销冻结请求也是幂等的。Attach 是 stdio 传输替换，与 VM resume 不同。 |
 | **执行命令** | host→guest | `exec{spec}` → `exec_ack{stdio}` | **升级 MUX(独立会话)** | guest 为这条 `exec` 起一个兄弟进程并准备其 stdio,回 `exec_ack`,该连接成为这次 exec 会话**独立**的 MUX;并发多条互不影响;命令结束 guest 在 MUX 上发 EXIT_STATUS 再走 [MUX 优雅关闭握手](#mux-close) 关闭。详见 [exec 会话(`sandbox-ctl exec`)](#exec-sessions) |
@@ -1729,7 +1735,7 @@ Host 的 timeouts.* 项以 sandbox.yaml 配置为准，文档指明的默认是�
 | app_started | guest dial 后设置 200 ms socket I/O timeout，dial 另有 5 s retry；host 用 timeouts.app_notify | 不是总共 200 ms 的 dial+exchange deadline；raw AF_VSOCK 使用 per-I/O socket timeout |
 | app_exited | 同 app_started | 没有 ACK 仍 POWER_OFF |
 | ping | timeouts.ping 默认不强制，production 200 ms；capture drain 至多 8 s | 普通失败更新统计；capture 超时 cancel/join 并失败；fatal threshold 须有界 |
-| quiesce | 8 s | 依次完成内层 launch/exec/forward/MUX 排空、外层报告排空、递归 freeze、外层挂载排空、管理文件系统 `syncfs` 和可选 drop 的协议预算；超时使 Host 等待失败，不会取消阻塞的内核系统调用或释放 Guest 生命周期锁 |
+| quiesce | 8 s | 依次完成内层 launch/exec/forward/MUX 排空及捕获钩子、外层报告排空、递归 freeze、外层挂载排空、管理文件系统 `syncfs` 和可选 drop 的协议预算；超时使 Host 等待失败，不会取消阻塞的内核系统调用或释放 Guest 生命周期锁 |
 | restore | timeouts.restore 默认不强制 response deadline | request 前 EOF/reset 可重试至总 deadline 或 context cancel；每次 CONNECT/OK 最多 2 s 或更短的剩余预算；写请求后不重放；demand paging 可延后恢复；之后转 MUX |
 | attach | 5 s | 替换握手，之后转 MUX |
 | exec | 10 s | guest fork/exec 与 PATH 解析后 ACK；只限握手，运行命令前清 deadline |
@@ -1825,7 +1831,6 @@ Source slot 跨失败回滚保留. 该原始协议不改变业务文件系统同
 
 | 扩展 | 引入条件 | 影响章节 |
 |---|---|---|
-| 应用 quiesce hook | 应用需要在 freeze 前接收 best-effort preparation signal;当前提案没有完成 ACK,不能作为自定义一致性屏障 | [quiesce 处理](#quiesce) quiesce 扩展项表 |
 | 应用 stderr 旁路 | pipe 模式已经用独立 MUX stream 与 host sink 分流 stdout/stderr，不需额外 vsock 旁路；PTY 天然合并，若要独立 stderr 须另设计 I/O 契约 | [应用 stdio / console 接线](#stdio) / [MUX 子协议](#mux-wire) |
 | 自带 vmlinux | 用户需要平台 kernel 未带的特性(nested userfaultfd / user·net 命名空间 / 别的 kernel 特性);平台 kernel 已含 cgroup cpu/memory/io/pids 控制器 + NFS(v3/v4) + FUSE | sandbox-ctl `boot.kernel: file://...` |
 | 自带 sandbox-runtime | 用户应用对 PID 1 / supervisor 有特殊要求(罕见) | 须满足 guest ABI、架构与工件 identity 约束；兼容只读自定义 runtime 仍可共享 DAX 页，并非自定义必然丢失共享 |

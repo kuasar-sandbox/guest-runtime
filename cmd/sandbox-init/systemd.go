@@ -26,6 +26,7 @@ const (
 	systemdService       = "sandbox-init.service"
 	systemdTarget        = "sandbox-init.target"
 	systemdRestoreTarget = "sandbox-restore.target"
+	systemdQuiesceTarget = "sandbox-quiesce.target"
 	systemdExecutorPath  = "/opt/sandbox-runtime/bin/sandbox-init"
 	// Both supported Linux/glibc ABIs reserve RT signals 32 and 33. This is
 	// libc SIGRTMIN+4, not the kernel's unadjusted SIGRTMIN+4.
@@ -280,6 +281,9 @@ TTYPath=/dev/console
 	}
 	// No Install/dependency link: cold boot and source attach do not run hooks.
 	if err := writeReserved("/run/systemd/system/"+systemdRestoreTarget, "[Unit]\nDescription=Sandbox restore initialization\n"); err != nil {
+		return err
+	}
+	if err := writeReserved("/run/systemd/system/"+systemdQuiesceTarget, "[Unit]\nDescription=Prepare for sandbox capture\n"); err != nil {
 		return err
 	}
 	if err := prepareSystemdBootBarrier(

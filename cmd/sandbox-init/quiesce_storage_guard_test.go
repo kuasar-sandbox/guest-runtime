@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"sync"
@@ -17,7 +18,7 @@ type storageGuardExecution struct {
 	calls atomic.Int32
 }
 
-func (e *storageGuardExecution) quiesce() error {
+func (e *storageGuardExecution) quiesce(context.Context) error {
 	e.calls.Add(1)
 	return errors.New("unexpected inner RPC")
 }
