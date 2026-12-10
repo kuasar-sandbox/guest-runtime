@@ -26,33 +26,41 @@ type captureSystemdJob struct {
 	Kind     string
 }
 
+type captureManagerDialer func(context.Context) (*systemdPeer, error)
+
 type systemdQuiesceRound struct {
+	open    captureManagerDialer
 	unknown bool
 	jobs    []captureSystemdJob
 }
 
-func newSystemdQuiesceRound() *systemdQuiesceRound { return &systemdQuiesceRound{} }
+func openCaptureManager(ctx context.Context) (*systemdPeer, error) {
+	fd, err := connectSystemdManager(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return openSystemdPeer(ctx, fd, 1)
+}
 
-func withCaptureManager(ctx context.Context, f func(*systemdPeer) error) error {
+func (r *systemdQuiesceRound) withManager(ctx, lifetime context.Context, f func(*systemdPeer) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	fd, err := connectSystemdManager(ctx)
-	if err != nil {
-		return err
-	}
-	p, err := openSystemdPeer(ctx, fd, 1)
+	p, err := r.open(ctx)
 	if err != nil {
 		return err
 	}
 	defer p.close()
-	stop := context.AfterFunc(ctx, p.close)
+	stop := context.AfterFunc(lifetime, p.close)
 	defer stop()
 	return f(p)
 }
 
-func (r *systemdQuiesceRound) Prepare(ctx context.Context) error {
-	return withCaptureManager(ctx, func(p *systemdPeer) error {
+// The application can veto preparation while EnqueueUnitJob is in flight.
+// Preserve both its connection and its receipt until the original stage
+// deadline or environment stop, so Settle can clean up that exact transaction.
+func (r *systemdQuiesceRound) Prepare(ctx, stage context.Context) error {
+	return r.withManager(ctx, stage, func(p *systemdPeer) error {
 		manager := p.bus.Object("org.freedesktop.systemd1", "/org/freedesktop/systemd1")
 		signals := make(chan *dbus.Signal, 32)
 		p.bus.Signal(signals)
@@ -60,11 +68,14 @@ func (r *systemdQuiesceRound) Prepare(ctx context.Context) error {
 		if err := manager.CallWithContext(ctx, systemdManagerAPI+"Subscribe", 0).Err; err != nil {
 			return err
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		// A transport failure after submission may hide the committed job list.
 		r.unknown = true
 		var anchor captureSystemdJob
 		var related []captureSystemdJob
-		call := manager.CallWithContext(ctx, systemdManagerAPI+"EnqueueUnitJob", 0, systemdQuiesceTarget, "restart", "replace")
+		call := manager.CallWithContext(stage, systemdManagerAPI+"EnqueueUnitJob", 0, systemdQuiesceTarget, "restart", "replace")
 		if call.Err != nil {
 			var reply dbus.Error
 			// A known method rejection did not commit a transaction. A lost
@@ -83,6 +94,9 @@ func (r *systemdQuiesceRound) Prepare(ctx context.Context) error {
 		}
 		r.jobs = append(related, anchor)
 		r.unknown = false
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := waitSystemdTargetJob(ctx, signals, systemdQuiesceTarget, anchor.Path); err != nil {
 			return err
 		}
@@ -210,7 +224,7 @@ func (r *systemdQuiesceRound) Settle(ctx context.Context) error {
 	if len(r.jobs) == 0 {
 		return nil
 	}
-	return withCaptureManager(ctx, func(p *systemdPeer) error {
+	return r.withManager(ctx, ctx, func(p *systemdPeer) error {
 		manager := p.bus.Object("org.freedesktop.systemd1", "/org/freedesktop/systemd1")
 		stopping := make(map[string]bool)
 		tick := time.NewTicker(20 * time.Millisecond)

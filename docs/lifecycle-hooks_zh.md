@@ -51,6 +51,8 @@ RequiredBy=sandbox-quiesce.target
 
 `RequiredBy=` 配合 `Before=` 使必需 helper 失败时本轮捕获失败。可选 helper 使用 `WantedBy=` 配合 `Before=`，允许失败但仍等待完成。helper 的全部准备操作都必须在前台结束，manager job 须在 Guest 准备预算内完成。失败事务中剩余的工作也要收束后才能恢复原机。需要保持停写直到收到结束指令的组件使用订阅。
 
+如果运行时已经向 systemd 发送任务请求，应用在此期间拒绝捕获，运行时仍会在本轮准备截止时间内等待任务清单。确认提交的任务已收束、应用已解除停写后，原机才能恢复。事务回执丢失导致结果无法确认时，恢复仍会失败。
+
 ## Guest 本地协议
 
 Linux abstract 地址 `@sandbox.lifecycle.v1` 使用 Unix `SOCK_SEQPACKET`，内核地址首字节为 NUL。每条记录为单个 UTF-8 JSON 对象，上限 4096 字节。服务端在 accept 时读取 `SO_PEERCRED`，每个客户端报文还会核验内核提供的发送者凭据。应用报文中的角色或 PID 不参与授权。

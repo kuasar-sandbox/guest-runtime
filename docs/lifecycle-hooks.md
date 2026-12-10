@@ -51,6 +51,8 @@ RequiredBy=sandbox-quiesce.target
 
 Use `RequiredBy=` plus `Before=` when failure must fail capture. Use `WantedBy=` plus `Before=` when failure is optional but completion must be awaited. Keep all preparation work in the foreground. The manager job must finish within the Guest preparation budget. A failed transaction must settle its remaining work before the source may resume. Use the subscription if a component must hold a fence until an explicit release.
 
+If an application rejects capture after the runtime has sent a systemd job request, the runtime still waits for the list of submitted jobs within the original preparation deadline. The source can resume once those jobs settle and the application confirms release. A lost transaction reply leaves the outcome unknown and prevents a successful resume.
+
 ## Guest-local protocol
 
 The Linux abstract address `@sandbox.lifecycle.v1` uses Unix `SOCK_SEQPACKET` (a leading NUL in the kernel address). Each record contains one UTF-8 JSON object of at most 4096 bytes. The server checks `SO_PEERCRED` on accept and kernel-supplied sender credentials on each client packet. Roles and PIDs in application data confer no authority.

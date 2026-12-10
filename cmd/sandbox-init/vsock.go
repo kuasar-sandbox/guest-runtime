@@ -288,26 +288,29 @@ func bindVsockListener(port uint32) (int, error) {
 	return fd, nil
 }
 
-// serveReverseChannel accepts host-initiated connections on the bound
-// vsock listener and dispatches each in its own goroutine.
-//
-// Most operations are management short-conns: read one request, write one
-// response, close. Two — restore and attach — instead hand the connection
-// off to the stdio MUX after their *_ack (it stays open as a mux.Session);
-// handleReverseConn reports that via its return value so the goroutine
-// doesn't close the conn out from under the session.
-//
-// The listener fd lives for the entire sandbox lifetime and is **never
-// closed by quiesce** (docs/guest-abi.md#quiesce) — closing it would cut off the host's
-// subsequent restore / attach.
-//
-// sup carries the exec registry (exec sessions register their children
-// for reaping + honour the quiesce gate) and is reserved for other
-// restore-side hooks.
-// serveReverseChannelDynamic is the base-runtime dispatcher. It answers ping
-// before Launch while rejecting workload-only operations until a supervisor is
-// published. The listener itself is established before runtime_ready.
+// The Host opens one connection per operation and finishes CONNECT before
+// sending a request. The single accept loop assigns the order before dispatch:
+// goroutines can read their frames or acquire the lifecycle lock out of order.
+// The listener and both counters survive capture and restore with the Guest.
+type managementListener struct {
+	accepted       uint64 // owned by the accept loop
+	latest         uint64 // last lifecycle admission, protected by managementLifecycle
+	replaceNetwork func(*proto.NetworkSpec) error
+	freeze, thaw   func() error
+}
+
+func newManagementListener() *managementListener {
+	return &managementListener{replaceNetwork: applyNetworkReplace, freeze: cgroupFreeze, thaw: cgroupThaw}
+}
+
+func (l *managementListener) next() uint64 {
+	l.accepted++
+	return l.accepted
+}
+
+// The listener answers ping before Launch and stays open across quiesce.
 func serveReverseChannelDynamic(listenFD int, executor *atomic.Pointer[executorClient]) {
+	listener := newManagementListener()
 	for {
 		nfd, _, err := acceptManagementSocket(listenFD)
 		if err != nil {
@@ -318,7 +321,7 @@ func serveReverseChannelDynamic(listenFD int, executor *atomic.Pointer[executorC
 			time.Sleep(10 * time.Millisecond)
 			continue
 		}
-		go func(fd int) {
+		go func(fd int, sequence uint64) {
 			c := &vsockConn{fd: fd}
 			current := executor.Load()
 			var execution executionControl
@@ -332,37 +335,19 @@ func serveReverseChannelDynamic(listenFD int, executor *atomic.Pointer[executorC
 					current.shutdown()
 				}
 			}
-			if handed := handleReverseConnShutdown(c, execution, shutdown); !handed {
+			if handed := listener.handle(c, sequence, execution, shutdown); !handed {
 				_ = c.Close()
 			}
-		}(nfd)
+		}(nfd, listener.next())
 	}
 }
 
-// handleReverseConn services one host→guest connection. It returns true
-// iff the connection was handed to a mux.Session (restore / attach) and
-// must therefore NOT be closed by the caller; false for management
-// short-conns (ping / quiesce / unknown), which the caller closes.
-// Lifecycle changes are serialized in the outer init; ping and usage never
-// acquire this lock or make an RPC to the potentially frozen inner init.
+// The stop path shares this lock. Ping and usage never wait for an inner
+// executor that may already be frozen.
 var managementLifecycle sync.Mutex
 
-func handleReverseConn(c *vsockConn, execution executionControl) bool {
-	return handleReverseConnShutdown(c, execution, func() {
-		if client, ok := execution.(*executorClient); ok {
-			client.shutdown()
-		} else {
-			go doReboot()
-		}
-	})
-}
-func handleReverseConnShutdown(c *vsockConn, execution executionControl, shutdown func()) (handedToMUX bool) {
-	return handleReverseConnNetwork(c, execution, shutdown, applyNetworkReplace, cgroupThaw)
-}
-
-// Dependency arguments keep the complete Restore readiness path testable with
-// network faults, without changing production policy or the wire protocol.
-func handleReverseConnNetwork(c *vsockConn, execution executionControl, shutdown func(), replaceNetwork func(*proto.NetworkSpec) error, thaw func() error) (handedToMUX bool) {
+// handle returns true when the connection has been handed to the inner.
+func (l *managementListener) handle(c *vsockConn, sequence uint64, execution executionControl, shutdown func()) (handedToMUX bool) {
 	// Per-conn handshake deadline: tight enough that a stuck host can't
 	// pin a goroutine forever, generous enough for quiesce (drop_caches +
 	// the MUX-close round-trip can take a few seconds). Cleared before a
@@ -380,6 +365,13 @@ func handleReverseConnNetwork(c *vsockConn, execution executionControl, shutdown
 	case proto.TypeQuiesce, proto.TypeRestore, proto.TypeAttach:
 		managementLifecycle.Lock()
 		defer managementLifecycle.Unlock()
+		// Advance even on failure: an earlier request must never undo a
+		// newer attempt. Epoch is a Host retry counter and can be reused.
+		if sequence <= l.latest {
+			_ = proto.WriteMessage(c, &proto.Message{Type: proto.TypeError, Msg: "stale lifecycle request"})
+			return false
+		}
+		l.latest = sequence
 		if client, ok := execution.(*executorClient); ok && client.stopping.Load() {
 			_ = proto.WriteMessage(c, &proto.Message{Type: proto.TypeError, Msg: "sandbox is shutting down"})
 			return false
@@ -432,6 +424,7 @@ func handleReverseConnNetwork(c *vsockConn, execution executionControl, shutdown
 		usageCancel()
 		if usageErr != nil {
 			logf("usage restore barrier: %v", usageErr)
+			reportManagementFailure(c, "restore usage", usageErr)
 			return false
 		}
 		logf("reverse-channel: restore epoch=%d — re-establishing stdio MUX", req.Epoch)
@@ -453,7 +446,7 @@ func handleReverseConnNetwork(c *vsockConn, execution executionControl, shutdown
 		// with nil or unchanged configuration. Network errors remain best
 		// effort; the bounded TCP attempt cannot veto thaw or readiness.
 		logf("reverse-channel: restore network reset starting (epoch=%d)", req.Epoch)
-		if err := replaceNetwork(req.Network); err != nil {
+		if err := l.replaceNetwork(req.Network); err != nil {
 			logf("reverse-channel: restore network: %v", err)
 		}
 		// Establish a new observation epoch and pause sampling before
@@ -467,7 +460,7 @@ func handleReverseConnNetwork(c *vsockConn, execution executionControl, shutdown
 			return false
 		}
 		logf("reverse-channel: restore mem_report epoch=%d", reportEpoch)
-		handed, err := finishReattach(c, execution, req.Epoch, true, received, thaw)
+		handed, err := finishReattach(c, execution, req.Epoch, true, received, l.thaw)
 		if err != nil {
 			logf("reverse-channel: %v", err)
 			return handed
@@ -490,7 +483,7 @@ func handleReverseConnNetwork(c *vsockConn, execution executionControl, shutdown
 		// Quiesce drains and pauses guest→host memory observations before the
 		// VM freeze. Attach resumes the same live epoch; a true restore instead
 		// advances the epoch in the TypeRestore branch above.
-		handed, err := finishReattach(c, execution, req.Epoch, false, received, thaw)
+		handed, err := finishReattach(c, execution, req.Epoch, false, received, l.thaw)
 		if err != nil {
 			logf("reverse-channel: %v", err)
 			return handed
@@ -513,6 +506,7 @@ func handleReverseConnNetwork(c *vsockConn, execution executionControl, shutdown
 		usageCancel()
 		if usageErr != nil {
 			logf("usage quiesce barrier: %v", usageErr)
+			reportManagementFailure(c, "quiesce usage", usageErr)
 			return false
 		}
 		logf("reverse-channel: quiesce — drain execution, freeze and prepare storage")
@@ -545,14 +539,11 @@ func handleReverseConnNetwork(c *vsockConn, execution executionControl, shutdown
 			_ = proto.WriteMessage(c, &proto.Message{Type: proto.TypeError, Msg: "environment stopped during quiesce"})
 			return false
 		}
-		// Freeze the app tree BEFORE sync: no new dirty pages after
-		// sync (cleaner deterministic image) and the snapshot captures
-		// the app stopped. NOT best-effort — an unconfirmed freeze is a
-		// half-frozen snapshot, exactly the resume-vs-env race we
-		// eliminate — so on failure skip `quiesced`; the host deadline
-		// lapses and it abandons this snapshot (docs/guest-abi.md#quiesce 错误处理).
-		if err := cgroupFreeze(); err != nil {
-			logf("reverse-channel: quiesce freeze failed, NOT sending quiesced: %v", err)
+		// A pending freeze can complete later. Fail capture and let the
+		// subsequent attach explicitly withdraw the freeze request.
+		if err := l.freeze(); err != nil {
+			logf("reverse-channel: quiesce freeze failed: %v", err)
+			reportManagementFailure(c, "quiesce freeze", err)
 			return false
 		}
 		// User tasks are stopped; now drain outer autofs assembly/projection
@@ -598,6 +589,10 @@ func handleReverseConnNetwork(c *vsockConn, execution executionControl, shutdown
 	}
 }
 
+func reportManagementFailure(c *vsockConn, stage string, err error) {
+	_ = proto.WriteMessage(c, &proto.Message{Type: proto.TypeError, Msg: fmt.Sprintf("%s: %.512s", stage, err.Error())})
+}
+
 // finishReattach is the thaw/ACK/MUX boundary. The narrow thaw seam also lets
 // socket tests hold this boundary without freezing the test process's cgroup.
 func finishReattach(c *vsockConn, execution executionControl, epoch uint32, newHost bool, received time.Time, thaw func() error) (_ bool, err error) {
@@ -628,6 +623,7 @@ func finishReattach(c *vsockConn, execution executionControl, epoch uint32, newH
 	guestSlots.resumeMounts()
 	if thaw != nil {
 		if err := thaw(); err != nil {
+			reportManagementFailure(c, operation+" thaw", err)
 			return false, fmt.Errorf("%s thaw: %w", operation, err)
 		}
 	}
