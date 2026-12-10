@@ -21,10 +21,10 @@ const (
 )
 
 type lifecycleHooks struct {
-	server   *hookServer
-	systemd  bool
-	lifetime context.Context
-	stop     context.CancelFunc
+	server      *hookServer
+	openManager captureManagerDialer
+	lifetime    context.Context
+	stop        context.CancelFunc
 
 	// Only the inner executor's serialized lifecycle RPCs access round state.
 	active bool
@@ -49,7 +49,10 @@ func openLifecycleHooks(spec *proto.LaunchSpec, pids *sync.RWMutex) (*lifecycleH
 	if !enabled && !systemd {
 		return nil, nil
 	}
-	h := &lifecycleHooks{systemd: systemd}
+	h := &lifecycleHooks{}
+	if systemd {
+		h.openManager = openCaptureManager
+	}
 	if enabled {
 		var err error
 		h.server, err = listenHooks(wire.Address, pids)
@@ -121,20 +124,23 @@ func (h *lifecycleHooks) prepare(ctx context.Context) error {
 		tasks = append(tasks, func(ctx context.Context) error { return h.server.exchange(ctx, r, wire.Quiesce) })
 	}
 	h.active = true
-	if h.systemd {
-		h.unit = newSystemdQuiesceRound()
+	// Keep the original deadline and stop latch separate from the sibling
+	// cancellation used to interrupt the rest of the preparation.
+	stage, cancel := h.stageContext(ctx)
+	defer cancel()
+	if h.openManager != nil {
+		h.unit = &systemdQuiesceRound{open: h.openManager}
 		tasks = append(tasks, func(ctx context.Context) error {
-			if err := h.unit.Prepare(ctx); err != nil {
+			if err := h.unit.Prepare(ctx, stage); err != nil {
 				return fmt.Errorf("quiesce sandbox-quiesce.target: %w", err)
 			}
 			return nil
 		})
 	}
-	ctx, cancel := h.stageContext(ctx)
-	defer cancel()
+	ctx = stage
 	// A member can disappear after its QUIESCED while systemd is still
 	// preparing. Cancel the transaction promptly and join its cleanup.
-	if h.systemd && h.round != nil {
+	if h.unit != nil && h.round != nil {
 		monitored, stopOnDisconnect := context.WithCancel(ctx)
 		ctx = monitored
 		defer stopOnDisconnect()
