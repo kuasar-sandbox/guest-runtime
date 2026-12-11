@@ -235,8 +235,12 @@ func TestUsageReattachAdmitsBeforeAckAndKeepsSourceSlots(t *testing.T) {
 						t.Fatal("failed thaw published a MUX")
 					}
 					_ = guest.Close() // failed handshake remains caller-owned
-					if ack, err := proto.ReadMessage(usageIO{host, time.Now().Add(2 * time.Second)}); err == nil {
-						t.Fatalf("failed thaw published ACK: %+v", ack)
+					operation := "attach"
+					if newHost {
+						operation = "restore"
+					}
+					if ack, err := proto.ReadMessage(usageIO{host, time.Now().Add(2 * time.Second)}); err != nil || ack.Type != proto.TypeError || ack.Msg != operation+" thaw: "+wantErr.Error() {
+						t.Fatalf("failed thaw response: %+v, %v", ack, err)
 					}
 					waitUsageDone(t, connDone)
 					assertUsageLaunchGatesClosed(t, sup)
@@ -379,8 +383,8 @@ func testUsageOlderAttachFailureAfterRetry(t *testing.T, failRetry bool) {
 	}
 	if failRetry {
 		_ = secondGuest.Close()
-		if ack, err := proto.ReadMessage(usageIO{secondHost, time.Now().Add(2 * time.Second)}); err == nil {
-			t.Fatalf("failed retry published ACK: %+v", ack)
+		if ack, err := proto.ReadMessage(usageIO{secondHost, time.Now().Add(2 * time.Second)}); err != nil || ack.Type != proto.TypeError || ack.Msg != "attach thaw: "+wantErr.Error() {
+			t.Fatalf("failed retry response: %+v, %v", ack, err)
 		}
 		waitUsageDone(t, connDone)
 	} else {
