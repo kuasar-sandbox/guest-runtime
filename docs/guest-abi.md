@@ -1224,6 +1224,17 @@ result; if skipping was requested, the Host warns and continues because an
 older Guest may have dropped caches under its original protocol. The result
 does not guarantee retention against memory pressure or balloon reclaim.
 
+The Host opens a fresh connection for each lifecycle request, in order. The
+outer numbers connections as it accepts them, before dispatch. Once a newer
+`quiesce`, `attach` or `restore` enters the lifecycle lock, earlier connections
+cannot start any of those operations, even if the newer operation fails.
+This prevents a delayed freeze after recovery and a delayed thaw during a
+later capture. Ping and usage requests leave this order unchanged.
+
+The Guest attempts to send `error{msg}` with the failed stage when the usage
+barrier, freeze or thaw fails. A lost reply can still appear as EOF.
+Once the Host may have sent a quiesce request, either result requires recovery.
+
 **Errors and guarantees:** execution/report drain, freeze-confirmation or
 managed-filesystem sync failure prevents `quiesced`. A sync error is reported
 as `error{msg}` and skips cache dropping. The first observed sync error is
