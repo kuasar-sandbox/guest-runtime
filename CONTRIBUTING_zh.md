@@ -6,7 +6,7 @@
 
 ## 贡献流程
 
-使用公开 Fork 和主题分支。贡献者无需上游写权限即可提交 issue、评审和 PR。维护者评审修改、安排受信验证并 squash merge；直接推送上游 `main` 不是贡献路径。
+使用公开 Fork 和主题分支。贡献者无需上游写权限即可提交 Issue、参与评审和提出 PR。维护者评审修改、核对 CI 结果并执行 squash merge。请勿直接推送至上游 `main`。
 
 ## 准备 Fork
 
@@ -90,7 +90,9 @@ CI 的普通测试使用 `-skip=^TestRace`，已标记用例单独使用
 
 ## CI 准入与合并证据
 
-[中央 CI 契约](https://github.com/kuasar-sandbox/kuasar-sandbox/blob/main/docs/ci_zh.md)统一定义受信准入、workflow/status 标识符、companion、源码选择和合并证据。默认分支 wrapper 负责准入；候选 workflow 不取得控制面或发行凭据。任何贡献者均可提交公开 Fork PR，特权执行是独立信任决定。未获准入的外部候选应由维护者评审并准备保留作者与已评审源码的受信上游候选，而不是降低准入要求。
+[中央 CI 契约](https://github.com/kuasar-sandbox/kuasar-sandbox/blob/main/docs/ci_zh.md)统一定义受信准入、workflow/status 标识符、companion、源码选择和合并证据。默认分支的工作流负责准入。候选代码无法取得控制面或发行凭据。
+
+来自任意公开 Fork 或上游仓库的 PR 进入 Ready 状态后，CI 都会自动运行，无需加入组织或等待维护者批准。向同一分支推送更新即可在原 PR 上重新验证。Draft PR 在转为 Ready 后开始验证。跨仓配套 PR（companion）也可以来自公开 Fork。CI 会逐一核对各 PR 当前的 base、head 和合并提交。
 
 请求正常评审后的 squash merge 前：
 

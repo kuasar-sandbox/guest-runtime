@@ -7,9 +7,8 @@ Use this entry for source changes, component validation and release preparation.
 ## Contribution workflow
 
 Use a public Fork and a topic branch. Contributors can open issues, review changes
-and propose PRs without upstream write access. Maintainers review changes, arrange
-trusted validation and squash merge; direct pushes to upstream `main` are not the
-contribution path.
+and propose PRs without upstream write access. Maintainers review changes, verify
+the CI results and squash merge the PR. Do not push directly to upstream `main`.
 
 ## Prepare a Fork
 
@@ -122,7 +121,9 @@ Be constructive and specific. Authors should resolve review conversations or exp
 
 ## CI admission and merge evidence
 
-The [central CI contract](https://github.com/kuasar-sandbox/kuasar-sandbox/blob/main/docs/ci.md) is the authority for trusted admission, workflow/status identifiers, companions, source selection and merge evidence. The default-branch wrapper owns admission; candidate workflows do not acquire control-plane or release credentials. Any contributor may open a public Fork PR; privileged execution is a separate trust decision. External candidates that are not admitted need maintainer review and a trusted upstream candidate preserving authorship and the reviewed source, rather than weaker admission.
+The [central CI contract](https://github.com/kuasar-sandbox/kuasar-sandbox/blob/main/docs/ci.md) is the authority for trusted admission, workflow/status identifiers, companions, source selection and merge evidence. The default-branch workflow handles admission. Candidate code receives no control-plane or release credentials.
+
+CI starts automatically on ready PRs from any public fork or the upstream repository. You need neither organization membership nor maintainer approval to start CI. Push updates to the same branch to run CI again on the original PR. Drafts wait until you mark them ready for review. Companion PRs may also come from public forks. CI verifies each companion's current base, head and integration commit.
 
 Before requesting a normal reviewed squash merge:
 
