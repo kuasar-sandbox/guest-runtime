@@ -67,6 +67,8 @@ github.com/kuasar-sandbox/accelerator v0.2.0 h1:5ftEgPAZxsp2jr0YB0FRLvxoLovzvRm5
 github.com/kuasar-sandbox/accelerator v0.2.0/go.mod h1:YS/mi2wVYlTU/UVOFYRBo+f+2hU5LkVtvhrRaTeHV9M=
 github.com/kuasar-sandbox/accelerator v0.3.0 h1:EPJX4V/W5C1EF5uHqwiM6Ac7Xiwb+YsdkcyntCv8hK4=
 github.com/kuasar-sandbox/accelerator v0.3.0/go.mod h1:YS/mi2wVYlTU/UVOFYRBo+f+2hU5LkVtvhrRaTeHV9M=
+github.com/kuasar-sandbox/accelerator v0.4.0 h1:wY+MJpHkDBwuEH/2GVA8Vwhb1/vFKOJdiBhmaHVJQwY=
+github.com/kuasar-sandbox/accelerator v0.4.0/go.mod h1:YS/mi2wVYlTU/UVOFYRBo+f+2hU5LkVtvhrRaTeHV9M=
 github.com/kuasar-sandbox/go-erofs v0.0.0-20261014160540-827da6f90114 h1:cizGvwLJ7k1feqt4ROVYwy6K+w4UTQxaXWjHjQYLp6E=
 github.com/kuasar-sandbox/go-erofs v0.0.0-20261014160540-827da6f90114/go.mod h1:dSHtzRj2SkFvXd4w9CllMZRw2WtMV3lzJOHiEe0oapU=
 github.com/mattn/go-colorable v0.1.1/go.mod h1:FuOcm+DKB9mbwrcAfNl7/TZVBZ6rcnceauSikq3lYCQ=
