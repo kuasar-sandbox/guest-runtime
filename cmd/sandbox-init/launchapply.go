@@ -30,7 +30,7 @@ const fileInjectStage = "/run/.inject"
 //     root disk itself (no separate upper exists).
 func applyVolumeMounts(spec *proto.LaunchSpec, ext4Options, runDir string) error {
 	srcRoot, srcDir := "/overlay/upper", "volumes"
-	if singleDiskRoot {
+	if singleDiskRoot || sentry != nil {
 		srcRoot, srcDir = "/sysroot", ".sandbox-volumes"
 	}
 	if err := validateDiskMounts("/sysroot", runDir, spec); err != nil {

@@ -240,6 +240,9 @@ func acceptManagementSocket(listener int) (int, unix.Sockaddr, error) {
 // to a mux.Session.
 func dialVsock(cid, port uint32) (*vsockConn, error) {
 	deadline := time.Now().Add(vsockDialDeadline)
+	if sentry != nil {
+		return dialSentryHost(sentry.host, deadline)
+	}
 	delay := vsockDialStart
 	var lastErr error
 	for {
@@ -271,6 +274,9 @@ func dialVsock(cid, port uint32) (*vsockConn, error) {
 // phase 1 chroot (the syscall itself doesn't depend on rootfs but
 // keeping a single ordering rule simplifies reasoning).
 func bindVsockListener(port uint32) (int, error) {
+	if sentry != nil {
+		return bindSentryGuest(sentry.guest)
+	}
 	fd, err := managementSocket(unix.AF_VSOCK)
 	if err != nil {
 		return -1, fmt.Errorf("socket: %w", err)
@@ -415,6 +421,10 @@ func (l *managementListener) handle(c *vsockConn, sequence uint64, execution exe
 		return handed
 
 	case proto.TypeRestore:
+		if sentry != nil && req.Network != nil {
+			_ = proto.WriteMessage(c, &proto.Message{Type: proto.TypeError, Msg: "sentry requires a disconnected network"})
+			return false
+		}
 		if execution == nil {
 			_ = proto.WriteMessage(c, &proto.Message{Type: proto.TypeError, Msg: "workload not launched"})
 			return false

@@ -48,6 +48,13 @@ const (
 )
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "sentry-relay" {
+		if err := runSentryRelay(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			die("sentry-relay: %v", err)
+		}
+		return
+	}
+
 	if version.PrintIfRequested("sandbox-init") {
 		return
 	}
@@ -56,7 +63,9 @@ func main() {
 		return
 	}
 	if len(os.Args) == 5 && os.Args[1] == "systemd-executor" {
-		runSystemdService(os.Args[2], os.Args[3] == "1", os.Args[4] == "runtime")
+		flavor, delegated := strings.CutPrefix(os.Args[4], "sentry-")
+		sentryService = delegated
+		runSystemdService(os.Args[2], os.Args[3] == "1", flavor == "runtime")
 		return
 	}
 	// One-shot init command forked with its final credential, Dir and Env.
@@ -101,6 +110,17 @@ func main() {
 		die("must run as PID 1, got %d", os.Getpid())
 	}
 
+	if len(os.Args) >= 2 && os.Args[1] == "sentry" {
+		if len(os.Args) != 3 {
+			die("sentry requires an instance ID")
+		}
+		var err error
+		sentry, err = newSentryEndpoints(os.Args[2])
+		if err != nil {
+			die("%v", err)
+		}
+	}
+
 	// The reverse-channel listener is socket-only (no rootfs dependency) and
 	// MUST be bound before hello — the host starts its ping ticker the moment
 	// it writes `launch`, so the bound socket has to exist or that ping hits
@@ -108,17 +128,23 @@ func main() {
 	// with overlay assembly. (Loopback comes later — it reads sysfs.)
 	revFD, err := bindVsockListener(proto.LaunchPort)
 	if err != nil {
-		die("vsock listen: %v", err)
+		die("management listen: %v", err)
 	}
 
 	// Base runtime startup is deliberately workload-independent. Only the
 	// sandbox-runtime root and management facilities are initialized here. The
 	// host may keep this RuntimeReady state alive before publishing a workload.
-	if err := phaseBaseRuntime(); err != nil {
-		die("base runtime: %v", err)
-	}
-	if err := bringUpLoopback(); err != nil {
-		die("bring up loopback: %v", err)
+	if sentry != nil {
+		if err := checkSentryBase(); err != nil {
+			die("sentry base runtime: %v", err)
+		}
+	} else {
+		if err := phaseBaseRuntime(); err != nil {
+			die("base runtime: %v", err)
+		}
+		if err := bringUpLoopback(); err != nil {
+			die("bring up loopback: %v", err)
+		}
 	}
 
 	// Start the reverse management channel before runtime_ready. A base runtime
@@ -152,7 +178,7 @@ func main() {
 	logf("runtime ready: launch spec received; assembling workload root")
 
 	if err := phaseWorkloadRoot(spec); err != nil {
-		if systemdEnabled(spec) {
+		if sentry != nil || systemdEnabled(spec) {
 			failSystemdLaunch(conn, fmt.Errorf("workload root: %w", err))
 		}
 		die("workload root: %v", err)
@@ -265,7 +291,11 @@ func phaseWorkloadRoot(spec *proto.LaunchSpec) error {
 	if err != nil {
 		return err
 	}
-	if singleDiskRoot {
+	if sentry != nil {
+		if err := prepareSentryRoot(spec); err != nil {
+			return err
+		}
+	} else if singleDiskRoot {
 		logf("phase1a: base mounts done; single-disk mode, waiting for vda")
 		if err := waitForDevice("/dev/vda", devicePollTimeout); err != nil {
 			return fmt.Errorf("wait /dev/vda: %w", err)
@@ -309,11 +339,13 @@ func phaseWorkloadRoot(spec *proto.LaunchSpec) error {
 		_ = os.MkdirAll(dir, 0o755)
 	}
 	usageRoot := "/overlay/upper"
-	if singleDiskRoot {
+	if singleDiskRoot || sentry != nil {
 		usageRoot = "/sysroot"
 	}
-	if err := guestFilesystems.register("root", usageRoot); err != nil {
-		return fmt.Errorf("register root filesystem: %w", err)
+	if sentry == nil {
+		if err := guestFilesystems.register("root", usageRoot); err != nil {
+			return fmt.Errorf("register root filesystem: %w", err)
+		}
 	}
 	if err := guestUsage.register("root", usageRoot); err != nil {
 		logf("usage root registration: %v", err)
@@ -369,6 +401,12 @@ func phase1bSwitchRoot(cgroupControl bool) error {
 		{"/sys", "/sysroot/sys"},
 		{"/dev", "/sysroot/dev"},
 	} {
+		if sentry != nil {
+			if err := unix.Mount(src.from, src.to, "", unix.MS_BIND|unix.MS_REC, ""); err != nil {
+				return fmt.Errorf("sentry bind %s: %w", src.from, err)
+			}
+			continue
+		}
 		if err := unix.Mount(src.from, src.to, "", unix.MS_MOVE, ""); err != nil {
 			logf("warn: MS_MOVE %s -> %s: %v (continuing)", src.from, src.to, err)
 		}
@@ -396,8 +434,10 @@ func phase1bSwitchRoot(cgroupControl bool) error {
 	if err := os.MkdirAll("/dev/pts", 0o755); err != nil {
 		return fmt.Errorf("mkdir /dev/pts: %w", err)
 	}
-	if err := unix.Mount("devpts", "/dev/pts", "devpts", 0, "newinstance,ptmxmode=0666"); err != nil {
-		return fmt.Errorf("mount devpts on /dev/pts: %w", err)
+	if sentry == nil {
+		if err := unix.Mount("devpts", "/dev/pts", "devpts", 0, "newinstance,ptmxmode=0666"); err != nil {
+			return fmt.Errorf("mount devpts on /dev/pts: %w", err)
+		}
 	}
 
 	// cgroup v2: the freeze domain for the user-app process tree
@@ -459,13 +499,19 @@ func ensureRunDirs(root string, runMount, shmMount os.FileInfo) error {
 func waitForLaunch() (*proto.LaunchSpec, *vsockConn, error) {
 	conn, err := dialVsock(proto.VsockHostCID, proto.LaunchPort)
 	if err != nil {
-		return nil, nil, fmt.Errorf("vsock dial host:%d: %w", proto.LaunchPort, err)
+		return nil, nil, fmt.Errorf("management dial host:%d: %w", proto.LaunchPort, err)
 	}
 	fail := func(err error) (*proto.LaunchSpec, *vsockConn, error) {
 		_ = conn.Close()
 		return nil, nil, err
 	}
-	if err := proto.WriteMessage(conn, &proto.Message{Type: proto.TypeHello, Phase: "runtime_ready", InitialLaunchStateV1: true, Ext4DiscardV1: true, DiskMountProjectionV1: true, DiskSlotV1: diskSlotSupported(), SystemdV1: true}); err != nil {
+	hello := &proto.Message{Type: proto.TypeHello, Phase: "runtime_ready", InitialLaunchStateV1: true, SystemdV1: true}
+	if sentry == nil {
+		hello.Ext4DiscardV1 = true
+		hello.DiskMountProjectionV1 = true
+		hello.DiskSlotV1 = diskSlotSupported()
+	}
+	if err := proto.WriteMessage(conn, hello); err != nil {
 		return fail(fmt.Errorf("send runtime_ready: %w", err))
 	}
 	msg, err := proto.ReadMessage(conn)
@@ -903,6 +949,9 @@ func doReboot() {
 		os.Exit(0)
 	}
 	guestUsage.close()
+	if sentry != nil {
+		os.Exit(0)
+	}
 	// POWER_OFF (not RESTART): the sandbox model is one-shot — when
 	// the user app exits, the sandbox is done and CH should exit too.
 	// LINUX_REBOOT_CMD_RESTART triggers CH's "reboot in place" flow,

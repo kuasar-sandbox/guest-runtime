@@ -19,6 +19,33 @@ and maintains this wire contract together with the sandboxer host peer. Host wor
 
 The binary is built from `cmd/sandbox-init` and installed as `/sbin/init` in the outer runtime. [Guest-runtime packaging](runtime-bundle.md) defines the image inventory, versions and builds.
 
+## Sentry entry point
+
+The project gVisor launcher starts the **trusted Runtime Bundle** with
+`/sbin/init sentry <id>`. The launcher assigns a fresh 128-bit identifier
+encoded as 32 lowercase hexadecimal digits. The default entry point keeps the
+KVM boot sequence and AF_VSOCK behavior.
+
+The launcher runs `/opt/sandbox-runtime/bin/sandbox-init sentry-relay --host <id>`
+in the outer PID namespace for each Guest-initiated stream. Start the next
+listener as soon as the previous stream delivers its first packet. For each
+Host-initiated stream, run the same command with `--guest`. Both use binary
+stdin/stdout and a separate stderr. Closing stdin retires an idle listener.
+Drain all relays before capture. The Sentry must reserve the abstract Unix
+socket prefix `@kuasar-` for the outer PID namespace. The identifier routes
+connections and confers no authority. Workloads must always start inside a
+child PID namespace, including in shared PID mode.
+
+After `runtime_ready`, Sentry mounts its own EROFS/ext4 overlay at `/sysroot`
+before Launch. The Guest accepts only this filesystem for the root sync
+barrier. This mode rejects network configuration, data disks, disk slots,
+disk projection and explicit ext4 discard policy. It retains the normal
+systemd selection and verification rules. The service requires cpu, memory
+and pids controllers. Sentry supplies an internal console and the pinned
+pidfd supplies the service namespace PID. Runtime systemd uses volatile
+overrides for mount-helper keyrings and the fixed kernel PID range. Test
+image-provided managers separately for compatibility.
+
 <a id="goals"></a>
 
 ## Design goals

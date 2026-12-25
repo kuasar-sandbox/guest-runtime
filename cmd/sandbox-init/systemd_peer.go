@@ -209,7 +209,15 @@ func (c *executorClient) acceptSystemdExecutor(conn *net.UnixConn) (resultErr er
 	if err = verifySystemdIdentity(c.process.Pid, int(cred.Pid)); err != nil {
 		return err
 	}
-	e.innerPID, err = innerPIDForOuter(int(cred.Pid))
+	if sentry != nil {
+		info, readErr := os.ReadFile(fmt.Sprintf("/proc/self/fdinfo/%d", fd))
+		if readErr != nil {
+			return readErr
+		}
+		e.innerPID, err = sentryServicePID(string(info), int(cred.Pid))
+	} else {
+		e.innerPID, err = innerPIDForOuter(int(cred.Pid))
+	}
 	if err != nil {
 		return err
 	}
@@ -442,10 +450,7 @@ func (c *executorClient) validateSystemdService(ctx context.Context, p *systemdP
 	if len(guestSlots.disks) != 0 {
 		groups = "1"
 	}
-	flavor := "provided"
-	if e.installation.runtime {
-		flavor = "runtime"
-	}
+	flavor := e.installation.serviceFlavor()
 	if len(commands) != 1 || commands[0].Path != systemdExecutorPath || !reflect.DeepEqual(commands[0].Args, []string{systemdExecutorPath, "systemd-executor", e.token, groups, flavor}) || commands[0].Ignore {
 		return errors.New("reserved executor ExecStart was changed")
 	}

@@ -14,6 +14,25 @@ guest-runtime 构建 PID 1，将其打入 Runtime Bundle，并提供共享 Go �
 
 该二进制由 `cmd/sandbox-init` 构建，在外层 runtime 中安装为 `/sbin/init`。[Guest-runtime 打包指南](runtime-bundle_zh.md)定义镜像清单、版本与构建。
 
+## Sentry 入口
+
+项目 gVisor 启动器以 `/sbin/init sentry <id>` 从受信任的 Runtime Bundle 引导。
+启动器生成 128 位随机实例标识，编码为 32 个小写十六进制字符。缺省入口沿用 KVM 引导流程和 AF_VSOCK。
+
+每条 Guest 主动发起的流由启动器在外层 PID 命名空间执行
+`/opt/sandbox-runtime/bin/sandbox-init sentry-relay --host <id>` 接收，收到首包后立即启动下一次监听。
+Host 主动发起的流改用 `--guest`，每条流单独执行。标准输入和输出仅传二进制协议，诊断写入标准错误。
+关闭标准输入可撤销空闲监听。捕获前须排空所有中继。
+Sentry 必须将抽象 Unix 套接字前缀 `@kuasar-` 保留给外层 PID 命名空间。
+实例标识仅用于路由，不能据此授权。应用即使共享 PID，也始终在子 PID 命名空间运行。
+
+`runtime_ready` 后、Launch 前由 Sentry 在内部将 EROFS 和 ext4 组装成 `/sysroot` 上的 Overlay。
+Guest 仅接受该文件系统作为根盘同步屏障，拒绝网络配置、数据盘、盘槽、磁盘投影和显式 ext4 discard 策略。
+systemd 选择和身份校验沿用既有流程，要求 cpu、memory、pids 三项控制器。
+Sentry 提供内部控制台，从已固定的 pidfd 获取服务在内层的 PID。
+平台 systemd 通过临时配置适配挂载辅助进程的密钥环及固定的内核 PID 范围。
+镜像自带的管理器须另外验证兼容性。
+
 <a id="goals"></a>
 
 ## 设计目标
