@@ -44,11 +44,18 @@ func (r *managedFilesystems) register(disk, path string) error {
 		_ = f.Close()
 		return err
 	}
-	if uint64(fs.Type) != unix.EXT4_SUPER_MAGIC {
+	if !supportedManagedFilesystem(sentry != nil, disk, path, uint64(fs.Type)) {
 		_ = f.Close()
-		return fmt.Errorf("managed disk %s is not its writable ext4 filesystem", disk)
+		return fmt.Errorf("managed disk %s has unexpected filesystem type %#x", disk, fs.Type)
 	}
 	return r.add(disk, f, uint64(st.Dev))
+}
+
+func supportedManagedFilesystem(inSentry bool, disk, path string, kind uint64) bool {
+	if inSentry {
+		return disk == "root" && path == "/sysroot" && kind == unix.OVERLAYFS_SUPER_MAGIC
+	}
+	return kind == unix.EXT4_SUPER_MAGIC
 }
 
 // add consumes file on every path. Managed disks do not change filesystem

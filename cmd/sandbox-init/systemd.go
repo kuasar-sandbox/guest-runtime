@@ -240,14 +240,31 @@ func writeReserved(path, body string) error {
 	return errors.Join(err, f.Close())
 }
 
-func prepareSystemdUnits(spec *proto.LaunchSpec, installation *systemdInstallation, token string) error {
-	groups := "0"
-	if len(guestSlots.disks) != 0 {
-		groups = "1"
-	}
+func (installation *systemdInstallation) serviceFlavor() string {
 	flavor := "provided"
 	if installation.runtime {
 		flavor = "runtime"
+	}
+	if sentry != nil {
+		return "sentry-" + flavor
+	}
+	return flavor
+}
+
+func prepareSystemdUnits(spec *proto.LaunchSpec, installation *systemdInstallation, token string) error {
+	if sentry != nil && installation.runtime {
+		// The runtime mount helpers cannot create keyrings on Sentry, and
+		// its PID range is fixed. Limit both drop-ins to the volatile tree.
+		if err := writeReserved("/run/systemd/system/mount.d/60-sentry.conf", "[Mount]\nKeyringMode=inherit\n"); err != nil {
+			return err
+		}
+		if err := writeReserved("/run/sysctl.d/50-pid-max.conf", "# Sentry has a fixed PID range.\n"); err != nil {
+			return err
+		}
+	}
+	groups := "0"
+	if len(guestSlots.disks) != 0 {
+		groups = "1"
 	}
 	unit := fmt.Sprintf(`[Unit]
 Description=Sandbox execution service
@@ -272,7 +289,7 @@ StandardInput=null
 StandardOutput=tty
 StandardError=inherit
 TTYPath=/dev/console
-`, systemdExecutorPath, token, groups, flavor, int64((systemdGrace(spec)+5*time.Second)/time.Second))
+`, systemdExecutorPath, token, groups, installation.serviceFlavor(), int64((systemdGrace(spec)+5*time.Second)/time.Second))
 	if err := writeReserved("/run/systemd/system/"+systemdService, unit); err != nil {
 		return err
 	}
@@ -580,7 +597,11 @@ func requireControllers(dir string) error {
 	if err != nil {
 		return err
 	}
-	if missing := missingControllers([]string{"cpu", "io", "memory", "pids"}, strings.Fields(string(b))); len(missing) > 0 {
+	required := []string{"cpu", "io", "memory", "pids"}
+	if sentry != nil || sentryService {
+		required = []string{"cpu", "memory", "pids"}
+	}
+	if missing := missingControllers(required, strings.Fields(string(b))); len(missing) > 0 {
 		return fmt.Errorf("systemd delegation %s missing controllers: %s", dir, strings.Join(missing, ","))
 	}
 	return nil

@@ -24,6 +24,9 @@ func notifyEnvironmentExit(result proto.EnvironmentExit) error {
 }
 
 func dialEnvironmentExit(deadline time.Time) (*vsockConn, error) {
+	if sentry != nil {
+		return dialSentryHost(sentry.host, deadline)
+	}
 	var lastErr error
 	for time.Now().Before(deadline) {
 		fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
