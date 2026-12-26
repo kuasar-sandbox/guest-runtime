@@ -47,9 +47,21 @@ func checkSentryBase() error {
 	return nil
 }
 
+// The Sentry owns packet I/O, address configuration and socket restoration.
+// Only the UTS hostname is applied in the trusted outer runtime.
+func validateSentryNetwork(n *proto.NetworkSpec) error {
+	if n == nil {
+		return nil
+	}
+	if n.Hostname == "" || len(n.Hostname) > 64 || strings.IndexByte(n.Hostname, 0) >= 0 || *n != (proto.NetworkSpec{Hostname: n.Hostname}) {
+		return errors.New("sentry accepts only a hostname in the guest network message")
+	}
+	return nil
+}
+
 func validateSentryLaunch(spec *proto.LaunchSpec) error {
-	if spec.Network != nil {
-		return errors.New("sentry requires a disconnected network")
+	if err := validateSentryNetwork(spec.Network); err != nil {
+		return err
 	}
 	if spec.Ext4Discard != "" || spec.DiskMountProjectionV1 {
 		return errors.New("sentry does not support ext4 discard policy or disk projection")
@@ -64,6 +76,9 @@ func validateSentryLaunch(spec *proto.LaunchSpec) error {
 
 func prepareSentryRoot(spec *proto.LaunchSpec) error {
 	if err := validateSentryLaunch(spec); err != nil {
+		return err
+	}
+	if err := applyNetworkHostname(spec.Network); err != nil {
 		return err
 	}
 	// Pin the mount before any writes inside the workload tree. The Sentry

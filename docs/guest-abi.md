@@ -38,7 +38,11 @@ child PID namespace, including in shared PID mode.
 
 After `runtime_ready`, Sentry mounts its own EROFS/ext4 overlay at `/sysroot`
 before Launch. The Guest accepts only this filesystem for the root sync
-barrier. This mode rejects network configuration, data disks, disk slots,
+barrier. The Sentry owns TAP configuration and restores sockets before the
+guest restore exchange. Launch and Restore accept an absent network field
+or a hostname-only network message (1–64 bytes without NUL). No virtio-net
+lookup or neighbor reset runs in this mode. Older bundles require the field
+to be absent. This mode rejects guest device configuration, data disks, disk slots,
 disk projection and explicit ext4 discard policy. It retains the normal
 systemd selection and verification rules. The service requires cpu, memory
 and pids controllers. Sentry supplies an internal console and the pinned
