@@ -421,9 +421,11 @@ func (l *managementListener) handle(c *vsockConn, sequence uint64, execution exe
 		return handed
 
 	case proto.TypeRestore:
-		if sentry != nil && req.Network != nil {
-			_ = proto.WriteMessage(c, &proto.Message{Type: proto.TypeError, Msg: "sentry requires a disconnected network"})
-			return false
+		if sentry != nil {
+			if err := validateSentryNetwork(req.Network); err != nil {
+				_ = proto.WriteMessage(c, &proto.Message{Type: proto.TypeError, Msg: err.Error()})
+				return false
+			}
 		}
 		if execution == nil {
 			_ = proto.WriteMessage(c, &proto.Message{Type: proto.TypeError, Msg: "workload not launched"})
@@ -452,12 +454,20 @@ func (l *managementListener) handle(c *vsockConn, sequence uint64, execution exe
 				logf("reverse-channel: restore wall clock set to host now (epoch=%d)", req.Epoch)
 			}
 		}
-		// Every true restore has stale platform neighbor/TCP state, even
-		// with nil or unchanged configuration. Network errors remain best
-		// effort; the bounded TCP attempt cannot veto thaw or readiness.
-		logf("reverse-channel: restore network reset starting (epoch=%d)", req.Epoch)
-		if err := l.replaceNetwork(req.Network); err != nil {
-			logf("reverse-channel: restore network: %v", err)
+		if sentry != nil {
+			// netstack has already restored the listener set. Never flush its
+			// routes or try a virtio-net lookup, including on a nil request.
+			if err := applyNetworkHostname(req.Network); err != nil {
+				reportManagementFailure(c, "restore hostname", err)
+				return false
+			}
+		} else {
+			// A VM restore resets stale neighbor/TCP state even for an
+			// unchanged or nil spec. Keep the existing best-effort policy.
+			logf("reverse-channel: restore network reset starting (epoch=%d)", req.Epoch)
+			if err := l.replaceNetwork(req.Network); err != nil {
+				logf("reverse-channel: restore network: %v", err)
+			}
 		}
 		// Establish a new observation epoch and pause sampling before
 		// restore_ack. This serializes with an in-flight mem_report exchange, so

@@ -15,6 +15,23 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestSentryHostname(t *testing.T) {
+	for _, name := range []string{"ks-net-test", strings.Repeat("a", 64)} {
+		if err := validateSentryLaunch(&proto.LaunchSpec{Network: &proto.NetworkSpec{Hostname: name}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, n := range []proto.NetworkSpec{
+		{Hostname: "ks", Interface: "eth0"}, {Hostname: "ks", IPCIDR: "10.0.0.1/24"},
+		{Hostname: "ks", MTU: 1400}, {Hostname: "ks", Nexthop: "10.0.0.2"},
+		{Hostname: "a\x00b"}, {Hostname: strings.Repeat("a", 65)},
+	} {
+		if validateSentryNetwork(&n) == nil {
+			t.Errorf("accepted %+v", n)
+		}
+	}
+}
+
 func TestSentryBoundaries(t *testing.T) {
 	for _, value := range []string{"", "/tmp/socket", "@host", strings.Repeat("0", 31), strings.Repeat("0", 33), strings.Repeat("A", 32), strings.Repeat("x", 32)} {
 		if _, err := newSentryEndpoints(value); err == nil {
