@@ -49,21 +49,69 @@ func TestSentryBoundaries(t *testing.T) {
 	if err := validateSentryLaunch(&proto.LaunchSpec{Mounts: []proto.MountSpec{{Type: "tmpfs"}}}); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		sentry     bool
-		disk, path string
-		typ        uint64
-		want       bool
-	}{
-		{false, "root", "/sysroot", unix.EXT4_SUPER_MAGIC, true},
-		{false, "root", "/sysroot", unix.OVERLAYFS_SUPER_MAGIC, false},
-		{true, "root", "/sysroot", unix.OVERLAYFS_SUPER_MAGIC, true},
-		{true, "root", "/sysroot", unix.EXT4_SUPER_MAGIC, false},
-		{true, "root", "/sysroot", unix.TMPFS_MAGIC, false},
-		{true, "data", "/sysroot", unix.OVERLAYFS_SUPER_MAGIC, false},
-		{true, "root", "/other", unix.OVERLAYFS_SUPER_MAGIC, false},
+}
+
+func TestSentryStaticDataDisks(t *testing.T) {
+	single := proto.MountSpec{Type: "disk", Target: "/data", DiskDevs: []string{"/dev/vdc"}}
+	overlay := proto.MountSpec{Type: "disk", Target: "/logs", DiskIndex: 1, DiskOverlay: true, DiskDevs: []string{"/dev/vdd", "/dev/vde"}}
+	second := single
+	second.Target, second.Subpath = "/cache", "var/cache"
+	spec := &proto.LaunchSpec{
+		Network: &proto.NetworkSpec{Hostname: "ks-disks"},
+		Mounts: []proto.MountSpec{
+			overlay, {Type: "tmpfs", Target: "/scratch"}, single, second, {Type: "empty", Target: "/work"},
+		},
+	}
+	if err := validateSentryLaunch(spec); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateDiskMounts("/sysroot", "/sysroot/run", spec); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []proto.MountSpec{
+		overlay, // ordinal 0 missing
+		{Type: "disk", DiskIndex: -1, DiskDevs: single.DiskDevs},
+		{Type: "disk", DiskIndex: maxDataDisks, DiskDevs: single.DiskDevs},
+		{Type: "disk", DiskOverlay: true, DiskDevs: single.DiskDevs},
+		{Type: "disk", DiskDevs: overlay.DiskDevs},
+		{Type: "disk", Source: "/dev/vdc", DiskDevs: single.DiskDevs},
+		{Type: "disk", DiskSlot: true, DiskDevs: single.DiskDevs},
+		{Type: "disk", DiskSlotDeclared: true, DiskDevs: single.DiskDevs},
+		{Type: "tmpfs", DiskDevs: single.DiskDevs},
+		{Type: "empty", DiskOverlay: true},
+		{Type: "empty", DiskIndex: 1},
+		{Type: "bind"},
 	} {
-		if supportedManagedFilesystem(tc.sentry, tc.disk, tc.path, tc.typ) != tc.want {
+		if err := validateSentryLaunch(&proto.LaunchSpec{Mounts: []proto.MountSpec{bad}}); err == nil {
+			t.Errorf("accepted invalid mount: %+v", bad)
+		}
+	}
+}
+
+func TestSentryManagedFilesystems(t *testing.T) {
+	for _, tc := range []struct {
+		sentry        bool
+		disk, path    string
+		typ           uint64
+		overlay, want bool
+	}{
+		{false, "root", "/sysroot", unix.EXT4_SUPER_MAGIC, false, true},
+		{false, "root", "/sysroot", unix.OVERLAYFS_SUPER_MAGIC, false, false},
+		{false, "disk-0", "/sysdisks/disk-0-upper", unix.EXT4_SUPER_MAGIC, false, true},
+		{true, "root", "/sysroot", unix.OVERLAYFS_SUPER_MAGIC, true, true},
+		{true, "root", "/sysroot", unix.EXT4_SUPER_MAGIC, false, false},
+		{true, "root", "/sysroot", unix.TMPFS_MAGIC, true, false},
+		{true, "data", "/sysroot", unix.OVERLAYFS_SUPER_MAGIC, true, false},
+		{true, "root", "/other", unix.OVERLAYFS_SUPER_MAGIC, true, false},
+		{true, "disk-0", "/sysdisks/disk-0", unix.EXT4_SUPER_MAGIC, false, true},
+		{true, "disk-7", "/sysdisks/disk-7", unix.OVERLAYFS_SUPER_MAGIC, true, true},
+		{true, "disk-8", "/sysdisks/disk-8", unix.EXT4_SUPER_MAGIC, false, false},
+		{true, "disk-0", "/sysdisks/disk-1", unix.EXT4_SUPER_MAGIC, false, false},
+		{true, "disk-0", "/sysdisks/disk-0", 0xe0f5e1e2 /* EROFS */, false, false},
+		{true, "disk-0", "/sysdisks/disk-0", unix.EXT4_SUPER_MAGIC, true, false},
+		{true, "disk-0", "/sysdisks/disk-0", unix.OVERLAYFS_SUPER_MAGIC, false, false},
+	} {
+		if supportedManagedFilesystem(tc.sentry, tc.disk, tc.path, tc.typ, tc.overlay) != tc.want {
 			t.Errorf("unexpected filesystem acceptance: %+v", tc)
 		}
 	}

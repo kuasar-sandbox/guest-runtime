@@ -343,7 +343,7 @@ func phaseWorkloadRoot(spec *proto.LaunchSpec) error {
 		usageRoot = "/sysroot"
 	}
 	if sentry == nil {
-		if err := guestFilesystems.register("root", usageRoot); err != nil {
+		if err := guestFilesystems.register("root", usageRoot, false); err != nil {
 			return fmt.Errorf("register root filesystem: %w", err)
 		}
 	}
@@ -506,9 +506,10 @@ func waitForLaunch() (*proto.LaunchSpec, *vsockConn, error) {
 		return nil, nil, err
 	}
 	hello := &proto.Message{Type: proto.TypeHello, Phase: "runtime_ready", InitialLaunchStateV1: true, SystemdV1: true}
+	// Both executors support subpaths and repeated projections of static disks.
+	hello.DiskMountProjectionV1 = true
 	if sentry == nil {
 		hello.Ext4DiscardV1 = true
-		hello.DiskMountProjectionV1 = true
 		hello.DiskSlotV1 = diskSlotSupported()
 	}
 	if err := proto.WriteMessage(conn, hello); err != nil {

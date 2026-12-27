@@ -44,6 +44,29 @@ func TestManagedFilesystemErrorSurvivesRetry(t *testing.T) {
 	}
 }
 
+func TestManagedFilesystemDataDiskErrorSurvivesRetry(t *testing.T) {
+	var r managedFilesystems
+	addManagedTestFS(t, &r, "root", 1)
+	addManagedTestFS(t, &r, "disk-0", 2)
+	last := addManagedTestFS(t, &r, "disk-1", 3)
+	calls := 0
+	syncfs := func(fd int) error {
+		calls++
+		if fd == int(last.Fd()) {
+			return unix.EIO
+		}
+		return nil
+	}
+	for i := 0; i < 2; i++ {
+		if err := r.syncWith(syncfs); !errors.Is(err, unix.EIO) {
+			t.Fatalf("capture %d lost data disk error: %v", i, err)
+		}
+	}
+	if calls != 3 || !errors.Is(r.checkCaptureStart(), unix.EIO) {
+		t.Fatalf("expected one sync per filesystem, failed capture gate, got %d calls and %v", calls, r.checkCaptureStart())
+	}
+}
+
 func TestManagedFilesystemDeduplicatesPinnedSuperblock(t *testing.T) {
 	var r managedFilesystems
 	first := addManagedTestFS(t, &r, "root", 1)
