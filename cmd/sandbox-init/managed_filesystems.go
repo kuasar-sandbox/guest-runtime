@@ -4,12 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 
 	"golang.org/x/sys/unix"
 )
 
-// managedFilesystem pins the actual writable ext4 before application access.
+// managedFilesystem pins the writable filesystem before application access.
 // The open file description also owns syncfs's writeback-error cursor, so it
 // must survive quiesce retries and memory restore; reopening a path is unsafe.
 type managedFilesystem struct {
@@ -28,7 +30,7 @@ type managedFilesystems struct {
 
 var guestFilesystems managedFilesystems
 
-func (r *managedFilesystems) register(disk, path string) error {
+func (r *managedFilesystems) register(disk, path string, overlay bool) error {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
@@ -44,16 +46,29 @@ func (r *managedFilesystems) register(disk, path string) error {
 		_ = f.Close()
 		return err
 	}
-	if !supportedManagedFilesystem(sentry != nil, disk, path, uint64(fs.Type)) {
+	if !supportedManagedFilesystem(sentry != nil, disk, path, uint64(fs.Type), overlay) {
 		_ = f.Close()
 		return fmt.Errorf("managed disk %s has unexpected filesystem type %#x", disk, fs.Type)
 	}
 	return r.add(disk, f, uint64(st.Dev))
 }
 
-func supportedManagedFilesystem(inSentry bool, disk, path string, kind uint64) bool {
-	if inSentry {
-		return disk == "root" && path == "/sysroot" && kind == unix.OVERLAYFS_SUPER_MAGIC
+func supportedManagedFilesystem(inSentry bool, disk, path string, kind uint64, overlay bool) bool {
+	if !inSentry {
+		return !overlay && kind == unix.EXT4_SUPER_MAGIC
+	}
+	if disk == "root" {
+		return path == "/sysroot" && overlay && kind == unix.OVERLAYFS_SUPER_MAGIC
+	}
+	// Only the trusted bundle's fixed staging directories are valid. An
+	// unbound directory would otherwise refer to the read-only runtime.
+	n, ok := strings.CutPrefix(disk, "disk-")
+	index, err := strconv.Atoi(n)
+	if !ok || err != nil || index < 0 || index >= maxDataDisks || strconv.Itoa(index) != n || path != "/sysdisks/"+disk {
+		return false
+	}
+	if overlay {
+		return kind == unix.OVERLAYFS_SUPER_MAGIC
 	}
 	return kind == unix.EXT4_SUPER_MAGIC
 }

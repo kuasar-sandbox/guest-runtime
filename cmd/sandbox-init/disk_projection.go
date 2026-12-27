@@ -13,6 +13,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// The trusted runtime contains a staging directory for each boot.disks[] entry.
+const maxDataDisks = 8
+
+func validDiskTopology(m proto.MountSpec) bool {
+	wantDevs := 1
+	if m.DiskOverlay {
+		wantDevs = 2
+	}
+	return m.DiskIndex >= 0 && m.DiskIndex < maxDataDisks && len(m.DiskDevs) == wantDevs && !(m.DiskSlot && m.DiskOverlay)
+}
+
 func nested(parent, child string) bool {
 	return parent == child || strings.HasPrefix(child, strings.TrimSuffix(parent, "/")+"/")
 }
@@ -65,11 +76,7 @@ func validateDiskMounts(root, runDir string, spec *proto.LaunchSpec) error {
 		if !filepath.IsAbs(m.Target) {
 			return fmt.Errorf("disk %d target must be absolute: %q", m.DiskIndex, m.Target)
 		}
-		wantDevs := 1
-		if m.DiskOverlay {
-			wantDevs = 2
-		}
-		if m.DiskIndex < 0 || m.DiskIndex >= 8 || len(m.DiskDevs) != wantDevs || (m.DiskSlot && m.DiskOverlay) {
+		if !validDiskTopology(m) {
 			return fmt.Errorf("invalid disk %d device topology", m.DiskIndex)
 		}
 		if old, ok := disks[m.DiskIndex]; ok && (slot(old) != slot(m) || old.DiskSlot != m.DiskSlot || old.DiskOverlay != m.DiskOverlay || !slices.Equal(old.DiskDevs, m.DiskDevs)) {

@@ -38,13 +38,20 @@ child PID namespace, including in shared PID mode.
 
 After `runtime_ready`, Sentry mounts its own EROFS/ext4 overlay at `/sysroot`
 before Launch. The Guest accepts only this filesystem for the root sync
-barrier. The Sentry owns TAP configuration and restores sockets before the
+barrier. Sentry also mounts up to eight static data disks at the trusted
+Runtime Bundle's pre-created `/sysdisks/disk-N` directories. Each mount is a
+writable ext4 or an EROFS/ext4 overlay. Launch uses the ordinary disk index,
+device count and overlay flag. The Guest never opens the device names in
+Sentry mode. It checks the filesystem type, pins one descriptor per disk for
+`syncfs`, and binds the requested directories with the usual subpath checks.
+Disk slots, deferred binding and explicit ext4 discard policy are unsupported.
+Older bundles reject data disks.
+
+The Sentry owns TAP configuration and restores sockets before the
 guest restore exchange. Launch and Restore accept an absent network field
 or a hostname-only network message (1–64 bytes without NUL). No virtio-net
 lookup or neighbor reset runs in this mode. Older bundles require the field
-to be absent. This mode rejects guest device configuration, data disks, disk slots,
-disk projection and explicit ext4 discard policy. It retains the normal
-systemd selection and verification rules. The service requires cpu, memory
+to be absent. This mode retains the normal systemd selection and verification rules. The service requires cpu, memory
 and pids controllers. Sentry supplies an internal console and the pinned
 pidfd supplies the service namespace PID. Runtime systemd uses volatile
 overrides for mount-helper keyrings and the fixed kernel PID range. Test

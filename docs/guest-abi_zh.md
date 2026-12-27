@@ -27,7 +27,12 @@ Sentry 必须将抽象 Unix 套接字前缀 `@kuasar-` 保留给外层 PID 命�
 实例标识仅用于路由，不能据此授权。应用即使共享 PID，也始终在子 PID 命名空间运行。
 
 `runtime_ready` 后、Launch 前由 Sentry 在内部将 EROFS 和 ext4 组装成 `/sysroot` 上的 Overlay。
-Guest 仅接受该文件系统作为根盘同步屏障，拒绝数据盘、盘槽、磁盘投影和显式 ext4 discard 策略。
+Guest 仅接受该文件系统作为根盘同步屏障。Sentry 同时可将最多八块静态数据盘挂载到受信任的
+Runtime Bundle 预留的 `/sysdisks/disk-N` 目录。每块盘采用可写 ext4 或 EROFS/ext4 Overlay。
+Launch 沿用磁盘序号、设备数量和 Overlay 标志。Guest 在此模式下不会打开这些设备名。
+它校验挂载的文件系统类型，为每块盘固定一个 `syncfs` 描述符，按既有子路径检查规则绑定指定目录。
+盘槽、延迟绑定及显式 ext4 discard 策略仍不支持。旧版 Bundle 拒绝数据盘。
+
 Sentry 接管 TAP 配置，在来宾恢复握手前重建 socket。Launch 与 Restore 的 network 可省略或仅携带
 hostname（1 至 64 字节，禁止 NUL）。该模式跳过 virtio-net 查找与邻居表重置。旧版 Bundle 须省略此字段。
 systemd 选择和身份校验沿用既有流程，要求 cpu、memory、pids 三项控制器。

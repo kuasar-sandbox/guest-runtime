@@ -64,12 +64,33 @@ func validateSentryLaunch(spec *proto.LaunchSpec) error {
 		return err
 	}
 	if spec.Ext4Discard != "" || spec.DiskMountProjectionV1 {
-		return errors.New("sentry does not support ext4 discard policy or disk projection")
+		return errors.New("sentry does not support ext4 discard policy or disk slots")
 	}
+	// Fixed disks are already mounted by the Sentry. DiskDevs still describes
+	// the Launch topology and is never used to open a device in this mode.
+	var disks uint16
 	for _, m := range spec.Mounts {
-		if m.Type == "disk" || m.DiskSlot || m.DiskSlotDeclared || len(m.DiskDevs) != 0 || m.DiskOverlay || m.DiskIndex != 0 {
-			return errors.New("sentry does not support data disks or disk slots")
+		if m.DiskSlot || m.DiskSlotDeclared {
+			return errors.New("sentry does not support disk slots")
 		}
+		switch m.Type {
+		case "disk":
+			if !validDiskTopology(m) || m.Source != "" {
+				return fmt.Errorf("invalid sentry disk %d projection", m.DiskIndex)
+			}
+			disks |= 1 << m.DiskIndex
+		case "", "empty", "tmpfs":
+			if len(m.DiskDevs) != 0 || m.DiskOverlay || m.DiskIndex != 0 {
+				return errors.New("unexpected disk metadata on non-disk mount")
+			}
+		default:
+			return fmt.Errorf("unsupported sentry mount type %q", m.Type)
+		}
+	}
+	// Every configured data disk has at least one projection. Mount order
+	// is independent of disk order, and an ordinal can appear several times.
+	if disks&(disks+1) != 0 {
+		return errors.New("missing sentry data disk projection")
 	}
 	return nil
 }
@@ -83,7 +104,7 @@ func prepareSentryRoot(spec *proto.LaunchSpec) error {
 	}
 	// Pin the mount before any writes inside the workload tree. The Sentry
 	// Overlay syncfs operation propagates to its writable upper.
-	if err := guestFilesystems.register("root", "/sysroot"); err != nil {
+	if err := guestFilesystems.register("root", "/sysroot", true); err != nil {
 		return fmt.Errorf("register sentry overlay: %w", err)
 	}
 	if systemdEnabled(spec) {

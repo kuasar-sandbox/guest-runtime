@@ -103,8 +103,13 @@ func bindVolumeDir(root, runDir, source, target string) error {
 	return unix.Mount(source, dir, "", unix.MS_BIND, "")
 }
 
-// assembleDataDisk mounts one disk once on its hidden pmem staging directory.
+// assembleDataDisk pins one filesystem per disk, before any application
+// subdirectory is projected. Sentry owns its hidden mounts. Never wait for
+// virtio devices or try to mount an application filesystem again there.
 func assembleDataDisk(m proto.MountSpec, asm, ext4Options string) (retErr error) {
+	if sentry != nil {
+		return registerDataDisk(m.DiskIndex, asm, m.DiskOverlay)
+	}
 	// No projection is published until assembly and filesystem registration
 	// succeed. Roll back partial mounts so a failed slot request is retryable.
 	var mounted []string
@@ -167,10 +172,17 @@ func assembleDataDisk(m proto.MountSpec, asm, ext4Options string) (retErr error)
 	if m.DiskOverlay {
 		usagePath = asm + "-upper"
 	}
-	if err := guestFilesystems.register(fmt.Sprintf("disk-%d", m.DiskIndex), usagePath); err != nil {
-		return fmt.Errorf("register disk %d filesystem: %w", m.DiskIndex, err)
+	return registerDataDisk(m.DiskIndex, usagePath, false)
+}
+
+// A Linux overlay pins its writable ext4 directly. Sentry exposes only the
+// overlay mount, whose SyncFS implementation propagates to the ext4 upper.
+func registerDataDisk(index int, path string, overlay bool) error {
+	disk := fmt.Sprintf("disk-%d", index)
+	if err := guestFilesystems.register(disk, path, overlay); err != nil {
+		return fmt.Errorf("register disk %d filesystem: %w", index, err)
 	}
-	if err := guestUsage.register(fmt.Sprintf("disk-%d", m.DiskIndex), usagePath); err != nil {
+	if err := guestUsage.register(disk, path); err != nil {
 		logf("usage disk registration: %v", err)
 	}
 	return nil
