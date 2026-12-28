@@ -28,13 +28,35 @@ KVM boot sequence and AF_VSOCK behavior.
 
 The launcher runs `/opt/sandbox-runtime/bin/sandbox-init sentry-relay --host <id>`
 in the outer PID namespace for each Guest-initiated stream. Start the next
-listener as soon as the previous stream delivers its first packet. For each
-Host-initiated stream, run the same command with `--guest`. Both use binary
-stdin/stdout and a separate stderr. Closing stdin retires an idle listener.
-Drain all relays before capture. The Sentry must reserve the abstract Unix
+listener as soon as the previous stream delivers its first packet. Host-initiated
+management, restore, exec and legacy forwarding use one `--guest` relay per stream.
+All modes use binary stdin/stdout and a separate stderr. Closing stdin retires
+an idle listener. The Sentry must reserve the abstract Unix
 socket prefix `@kuasar-` for the outer PID namespace. The identifier routes
 connections and confers no authority. Workloads must always start inside a
 child PID namespace, including in shared PID mode.
+
+For `--connect`, a compatible launcher may start one dedicated
+`sentry-relay --forward <id>` in the outer PID namespace
+([Sandboxer RFC #617](https://github.com/kuasar-sandbox/sandboxer/issues/617)).
+The relay writes exactly `KFORWARD/1\n` to stdout before starting a Yamux
+server (`go-yamux/v5` v5.1.0) over stdio. Only the Host opens streams. Each
+has a fixed 256 KiB receive window per direction and a separate connection
+to the instance's existing Guest Unix endpoint. Only the initial local dial
+may retry `EAGAIN` or `ECONNREFUSED`, for up to five seconds and before
+sending any request. The command accepts neither workload paths nor descriptors.
+
+Each stream carries the existing `connect` → `connect_ack` → [fwd](#forward-wire)
+exchange. Preserve in-band half-close and drain pending bytes on clean EOF.
+A local I/O failure may reset that stream to release blocked writers. An old
+launcher continues using `--guest`. A new launcher may fall back to it for
+that generation only on EOF before any greeting byte on the first probe.
+A partial or invalid greeting fails. Never replay a request.
+
+Before capture, quiesce the Guest, drain the streams and reap all relays.
+A relay exit disconnects its streams. After rollback, restore or relay loss,
+subsequent clients reconnect through a fresh transport. The primary stdio MUX,
+KVM and TAP traffic remain independent.
 
 After `runtime_ready`, Sentry mounts its own EROFS/ext4 overlay at `/sysroot`
 before Launch. The Guest accepts only this filesystem for the root sync

@@ -81,6 +81,12 @@ func (r *Relay) writeFrame(f Frame) error {
 // When the writer is free, allow a responsive peer to receive the RST,
 // then close both connections even if the peer never reads it.
 func (r *Relay) reset() {
+	// A stream reset bypasses a blocked DATA writer and also wakes the
+	// peer's writer when both windows are full. Clean EOF must drain.
+	if abort, ok := r.framed.(interface{ Reset() error }); ok {
+		r.teardown(func() { _ = abort.Reset() })
+		return
+	}
 	if r.wmu.TryLock() {
 		timer := time.AfterFunc(time.Second, func() { r.teardown(nil) })
 		_ = WriteFrame(r.framed, Frame{Type: FrameRST})
