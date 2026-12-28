@@ -21,10 +21,26 @@ guest-runtime 构建 PID 1，将其打入 Runtime Bundle，并提供共享 Go �
 
 每条 Guest 主动发起的流由启动器在外层 PID 命名空间执行
 `/opt/sandbox-runtime/bin/sandbox-init sentry-relay --host <id>` 接收，收到首包后立即启动下一次监听。
-Host 主动发起的流改用 `--guest`，每条流单独执行。标准输入和输出仅传二进制协议，诊断写入标准错误。
-关闭标准输入可撤销空闲监听。捕获前须排空所有中继。
+Host 主动发起的管理、恢复、exec 和旧版转发各用一条独立的 `--guest` 中继。
+所有模式均通过标准输入和输出传输二进制协议，诊断写入标准错误。关闭标准输入可撤销空闲监听。
 Sentry 必须将抽象 Unix 套接字前缀 `@kuasar-` 保留给外层 PID 命名空间。
 实例标识仅用于路由，不能据此授权。应用即使共享 PID，也始终在子 PID 命名空间运行。
+
+对 `--connect`，配套启动器可在外层 PID 命名空间启动一个专用
+`sentry-relay --forward <id>` 中继，见 [Sandboxer RFC #617](https://github.com/kuasar-sandbox/sandboxer/issues/617)。
+中继先向标准输出写入精确的 `KFORWARD/1\n`，再通过标准输入输出运行 Yamux 服务端
+（`go-yamux/v5` v5.1.0）。仅 Host 发起流。每条流在两个方向各有固定的 256 KiB 接收窗口，
+独立连接本实例已有的 Guest Unix 端点。仅在首次本地拨号遇到 `EAGAIN` 或 `ECONNREFUSED`
+且尚未发送请求时可重试，时限为五秒。命令不接受工作负载路径或描述符。
+
+每条流沿用 `connect` → `connect_ack` → [fwd](#forward-wire) 交互。
+保留带内半关闭，正常 EOF 时排空尾部数据。本地 I/O 出错时可复位该流以唤醒阻塞的写端。
+旧启动器继续使用 `--guest`。新启动器仅在首次探测未读到任何标记字节即遇 EOF 时，
+可在本代退回 `--guest`。标记不完整或不匹配则失败。禁止重放请求。
+
+捕获前，先使 Guest 静默，再排空各流并回收所有中继。
+中继退出会断开它承载的各流。回滚、恢复或中继丢失后，后续客户端通过新传输重连。
+主 stdio MUX、KVM 和 TAP 流量各自独立。
 
 `runtime_ready` 后、Launch 前由 Sentry 在内部将 EROFS 和 ext4 组装成 `/sysroot` 上的 Overlay。
 Guest 仅接受该文件系统作为根盘同步屏障。Sentry 同时可将最多八块静态数据盘挂载到受信任的

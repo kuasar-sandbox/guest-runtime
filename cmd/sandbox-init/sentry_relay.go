@@ -76,13 +76,16 @@ func awaitRelay(fd int, deadline time.Time) error {
 // The only relay arguments are a direction and an instance ID. runsc exec
 // supplies separate stdin/stdout pipes, with diagnostics on stderr. Never
 // forward arbitrary paths, inherited application descriptors or SCM_RIGHTS.
-func runSentryRelay(args []string, in *os.File, out io.Writer) error {
-	if len(args) != 2 || (args[0] != "--host" && args[0] != "--guest") {
-		return errors.New("expected --host|--guest and instance ID")
+func runSentryRelay(args []string, in, out *os.File) error {
+	if len(args) != 2 || (args[0] != "--host" && args[0] != "--guest" && args[0] != "--forward") {
+		return errors.New("expected --host|--guest|--forward and instance ID")
 	}
 	endpoints, err := newSentryEndpoints(args[1])
 	if err != nil {
 		return err
+	}
+	if args[0] == "--forward" {
+		return runSentryForward(endpoints.guest, in, out)
 	}
 	var conn *net.UnixConn
 	if args[0] == "--host" {
