@@ -152,7 +152,7 @@ func TestSentryForwardBoundary(t *testing.T) {
 	}
 }
 
-// Race an application disconnect with two saturated directions. A FIN
+// Race either endpoint disconnecting with two saturated directions. A FIN
 // alone cannot wake the remote writer. Conversely, an unconditional reset
 // on success would discard the payload queued behind a peer's half-close.
 func TestRaceSentryForwardReset(t *testing.T) {
@@ -192,35 +192,41 @@ func TestRaceSentryForwardReset(t *testing.T) {
 		}
 	}
 
-	local, guest, join := open()
 	var frame bytes.Buffer
 	if err := fwd.WriteFrame(&frame, fwd.Frame{Type: fwd.FrameData, Payload: make([]byte, fwd.DataChunk)}); err != nil {
 		t.Fatal(err)
 	}
 	payload := bytes.Repeat(frame.Bytes(), 128)
-	for _, peer := range []*net.UnixConn{local, guest} {
-		// Allow the first window to cross before testing for backpressure.
-		if _, err := peer.Write(payload[:256<<10]); err != nil {
+	for _, side := range []string{"host", "guest"} {
+		local, guest, join := open()
+		for _, peer := range []*net.UnixConn{local, guest} {
+			// Allow the first window to cross before testing for backpressure.
+			if _, err := peer.Write(payload[:256<<10]); err != nil {
+				t.Fatal(err)
+			}
+			if err := peer.SetWriteDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := peer.Write(payload[256<<10:]); !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("expected full window, got %v", err)
+			}
+		}
+		failed, other := local, guest
+		if side == "guest" {
+			failed, other = guest, local
+		}
+		_ = failed.Close()
+		join()
+		if err := other.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
 			t.Fatal(err)
 		}
-		if err := peer.SetWriteDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
-			t.Fatal(err)
+		if _, err := other.Write(payload); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("writer still connected after %s failure: %v", side, err)
 		}
-		if _, err := peer.Write(payload[256<<10:]); !errors.Is(err, os.ErrDeadlineExceeded) {
-			t.Fatalf("expected full window, got %v", err)
-		}
-	}
-	_ = local.Close()
-	join()
-	if err := guest.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := guest.Write(payload); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("expected disconnected guest writer, got %v", err)
 	}
 
 	// Reuse the same session but let the peer half-close *first*.
-	local, guest, join = open()
+	local, guest, join := open()
 	if err := fwd.WriteFrame(guest, fwd.Frame{Type: fwd.FrameEOF}); err != nil {
 		t.Fatal(err)
 	}

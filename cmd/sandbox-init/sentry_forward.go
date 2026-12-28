@@ -106,14 +106,23 @@ func bridgeSentryForward(ctx context.Context, guest string, stream *yamux.Stream
 	// A blocked Unix write must also unblock when the Host retires the relay.
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	// fwd carries half-close in-band. Transport EOF terminates this stream,
-	// including a pending accept or a peer blocked on its write window.
-	done := make(chan struct{}, 2)
-	go func() { _, _ = io.Copy(conn, stream); done <- struct{}{} }()
-	go func() { _, _ = io.Copy(stream, conn); done <- struct{}{} }()
-	<-done
+	// fwd carries half-close in-band. On a failed copy reset this stream
+	// to wake a Host writer blocked on a full window. A clean EOF must
+	// still let the remote reader drain its queued frames.
+	done := make(chan error, 2)
+	pump := func(dst io.Writer, src io.Reader) {
+		_, err := io.Copy(dst, src)
+		done <- err
+	}
+	go pump(conn, stream)
+	go pump(stream, conn)
+	first := <-done
 	_ = conn.Close()
-	_ = stream.Close()
+	if first != nil {
+		_ = stream.Reset()
+	} else {
+		_ = stream.Close()
+	}
 	<-done
 }
 
