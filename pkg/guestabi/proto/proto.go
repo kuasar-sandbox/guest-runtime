@@ -98,6 +98,10 @@ const (
 // netlink-based applyNetwork pass. nil → no network configuration.
 // Stdio carries the app stdio mode the host wants (see StdioSpec).
 type LaunchSpec struct {
+	// SentryRootExt4 requires a single preformatted writable root at /sysroot.
+	// The default Sentry layout is the existing EROFS plus ext4 overlay.
+	SentryRootExt4 bool `json:"sentry_root_ext4,omitempty"`
+
 	// Systemd selects the environment PID 1: off (also the legacy empty
 	// value), auto, runtime, or provided. Active modes always delegate the
 	// executor service and share its environment PID namespace, without
