@@ -445,7 +445,7 @@ func (l *managementListener) handle(c *vsockConn, sequence uint64, execution exe
 		}
 		logf("reverse-channel: restore epoch=%d — re-establishing stdio MUX", req.Epoch)
 		if req.Type == proto.TypeRestoreNetworkFiles {
-			if err := guestNetworkFiles.refresh(req.NetworkFiles); err != nil {
+			if err := execution.refreshNetworkFiles(req.NetworkFiles); err != nil {
 				reportManagementFailure(c, "restore network files", err)
 				return false
 			}

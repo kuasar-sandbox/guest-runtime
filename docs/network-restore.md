@@ -162,7 +162,8 @@ On cold launch, a matching Sandboxer marks ephemeral projections for
 Ordinary restore and attach keep the bytes captured at checkpoint. To
 replace either file, send the complete text with the dedicated
 `restore_network_files` request. An empty string clears the file.
-The guest checks all requested mounts and previous contents before writing
+The guest checks the outer, executor and primary process views and verifies
+the previous contents before writing
 through the retained descriptors while the workload is still frozen.
 Read-only projections stay read-only. Missing pins, changed files, an
 older guest and write errors fail the handoff. Discard the destination

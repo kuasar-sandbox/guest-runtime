@@ -1,14 +1,23 @@
 package main
 
 import (
+	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/kuasar-sandbox/guest-runtime/pkg/guestabi/proto"
+	"golang.org/x/sys/unix"
 )
+
+func (*supervisorState) refreshNetworkFiles(n *proto.NetworkFiles) error {
+	return guestNetworkFiles.refresh(n, os.Getpid())
+}
 
 func testNetworkPins(t *testing.T) networkFilePins {
 	t.Helper()
@@ -45,17 +54,17 @@ func TestManagedNetworkFilesRoundTrip(t *testing.T) {
 		t.Fatal("unmanaged file accepted")
 	}
 	empty, long := "", "long replacement content\n"
-	if err := pins.refresh(&proto.NetworkFiles{Hosts: &empty}); err != nil {
+	if err := pins.refresh(&proto.NetworkFiles{Hosts: &empty}, os.Getpid()); err != nil {
 		t.Fatal(err)
 	}
 	checkNetworkFile(t, pins["/etc/hosts"], "")
 	checkNetworkFile(t, pins["/etc/resolv.conf"], "original")
-	if err := pins.refresh(&proto.NetworkFiles{Hosts: &long, ResolvConf: &empty}); err != nil {
+	if err := pins.refresh(&proto.NetworkFiles{Hosts: &long, ResolvConf: &empty}, os.Getpid()); err != nil {
 		t.Fatal(err)
 	}
 	checkNetworkFile(t, pins["/etc/hosts"], long)
 	checkNetworkFile(t, pins["/etc/resolv.conf"], "")
-	if err := pins.refresh(&proto.NetworkFiles{Hosts: &long, ResolvConf: &empty}); err != nil {
+	if err := pins.refresh(&proto.NetworkFiles{Hosts: &long, ResolvConf: &empty}, os.Getpid()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -93,12 +102,12 @@ func TestManagedNetworkFilesRejectConflictAndRollback(t *testing.T) {
 				p.file = f
 			}
 			update := "new"
-			if err := pins.refresh(&proto.NetworkFiles{Hosts: &update, ResolvConf: &update}); err == nil {
+			if err := pins.refresh(&proto.NetworkFiles{Hosts: &update, ResolvConf: &update}, os.Getpid()); err == nil {
 				t.Fatal("conflict accepted")
 			}
 			checkNetworkFile(t, pins["/etc/hosts"], "original")
 			checkNetworkFile(t, p, want)
-			if err := pins.refresh(&proto.NetworkFiles{Hosts: &update}); err != nil {
+			if err := pins.refresh(&proto.NetworkFiles{Hosts: &update}, os.Getpid()); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -174,4 +183,97 @@ func TestNetworkFileLimits(t *testing.T) {
 			t.Fatal("invalid update accepted")
 		}
 	}
+}
+
+func TestManagedNetworkFilesVerifyFrozenViews(t *testing.T) {
+	pins := testNetworkPins(t)
+	previous := guestNetworkFiles
+	guestNetworkFiles = pins
+	t.Cleanup(func() { guestNetworkFiles = previous })
+	self, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer self.Release()
+	c := &executorClient{process: self}
+	update := "new"
+	n := &proto.NetworkFiles{Hosts: &update, ResolvConf: &update}
+	if err := c.refreshNetworkFiles(n); err == nil {
+		t.Fatal("missing primary accepted")
+	}
+	if err := pins.refresh(n, os.Getpid(), -1); err == nil {
+		t.Fatal("unreadable view accepted")
+	}
+	checkNetworkFile(t, pins["/etc/hosts"], "original")
+	pinPrimary := func(pid int) {
+		t.Helper()
+		fd, err := unix.PidfdOpen(pid, 0)
+		if errors.Is(err, unix.ENOSYS) {
+			t.Skip(err)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg, err := c.handleEvent(executorMessage{Op: "identity"}, &fd)
+		if err != nil || fd != -1 || msg.PID != pid {
+			t.Fatalf("identity=%+v fd=%d err=%v", msg, fd, err)
+		}
+	}
+	pinPrimary(os.Getpid())
+	defer func() { c.primaryPIDFD.Close() }()
+	c.systemd = &systemdEnvironment{executorPIDFD: -1}
+	if err := c.refreshNetworkFiles(n); err == nil {
+		t.Fatal("missing systemd service accepted")
+	}
+	c.systemd = nil
+	checkNetworkFile(t, pins["/etc/hosts"], "original")
+	if err := c.refreshNetworkFiles(n); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("private-overmount", func(t *testing.T) {
+		// The child's private mount is invisible in the outer namespace.
+		// An absolute image symlink must also resolve under the child's root.
+		p := pins["/etc/resolv.conf"]
+		target := p.target
+		p.target += ".link"
+		if err := os.Symlink(target, p.target); err != nil {
+			t.Fatal(err)
+		}
+		other := filepath.Join(t.TempDir(), "other")
+		if err := os.WriteFile(other, []byte(update), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("/bin/sh", "-ec", "mount --make-rprivate /; mount --bind \"$1\" \"$2\"; printf x; read done", "mount-test", other, target)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWNS}
+		cmd.Stderr = os.Stderr
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = cmd.Start(); errors.Is(err, unix.EPERM) {
+			t.Skip("requires a private mount namespace")
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { in.Close(); _ = cmd.Wait() }()
+		if _, err := io.ReadFull(out, make([]byte, 1)); err != nil {
+			t.Fatal(err)
+		}
+		pinPrimary(cmd.Process.Pid)
+		update = "next"
+		if err := c.refreshNetworkFiles(n); err == nil || !strings.Contains(err.Error(), "managed binding changed") {
+			t.Fatalf("private overmount = %v", err)
+		}
+		checkNetworkFile(t, pins["/etc/hosts"], "new")
+		checkNetworkFile(t, p, "new")
+		pinPrimary(os.Getpid())
+		if err := c.refreshNetworkFiles(n); err != nil {
+			t.Fatalf("refresh after primary replacement: %v", err)
+		}
+	})
 }
