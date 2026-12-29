@@ -37,7 +37,7 @@ func newSentryEndpoints(id string) (*sentryEndpoints, error) {
 }
 
 // The launcher supplies the read-only Runtime and Sentry API mounts. Only
-// after runtime_ready and storage commit will /sysroot become an overlay.
+// after runtime_ready and storage commit will the workload root be mounted at /sysroot.
 func checkSentryBase() error {
 	for _, path := range []string{"/proc/self", "/sys", "/dev/null", "/opt/sandbox-runtime/bin/sandbox-init"} {
 		if _, err := os.Stat(path); err != nil {
@@ -104,8 +104,8 @@ func prepareSentryRoot(spec *proto.LaunchSpec) error {
 	}
 	// Pin the mount before any writes inside the workload tree. The Sentry
 	// Overlay syncfs operation propagates to its writable upper.
-	if err := guestFilesystems.register("root", "/sysroot", true); err != nil {
-		return fmt.Errorf("register sentry overlay: %w", err)
+	if err := guestFilesystems.register("root", "/sysroot", !spec.SentryRootExt4); err != nil {
+		return fmt.Errorf("register sentry root: %w", err)
 	}
 	if systemdEnabled(spec) {
 		return prepareSentryConsole()
