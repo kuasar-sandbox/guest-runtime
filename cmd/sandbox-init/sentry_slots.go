@@ -47,8 +47,13 @@ func (r *managedFilesystems) trackSentrySlot(usage *usageService, index int) err
 		parent = r.sentrySlots[0].parentFD
 	}
 	slot := &sentrySlot{disk: fmt.Sprintf("disk-%d", index), parentFD: parent}
+	if err := usage.trackSentrySlot(r, slot); err != nil {
+		if len(r.sentrySlots) == 0 {
+			unix.Close(parent)
+		}
+		return err
+	}
 	r.sentrySlots = append(r.sentrySlots, slot)
-	usage.trackSentrySlot(r, slot)
 	return nil
 }
 

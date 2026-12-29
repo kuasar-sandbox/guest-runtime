@@ -77,7 +77,9 @@ func TestSentrySlotAccounting(t *testing.T) {
 	s := newUsageService()
 	defer s.close()
 	s.sources[0].read = func() usageRawResult { return usageMemorySource(true) }
-	s.trackSentrySlot(r, slot)
+	if err := s.trackSentrySlot(r, slot); err != nil {
+		t.Fatal(err)
+	}
 	req := proto.UsageRequest{ReadBudgetNS: int64(time.Second)}
 	if fs, err := slot.observe(r, openSentryTestDir(t, parent), unix.EROFS_SUPER_MAGIC_V1); err != nil || fs != nil || len(r.files) != 1 {
 		t.Fatalf("dormant slot entered managed registry: %v, %v", fs, err)
@@ -161,6 +163,80 @@ func TestRaceSentrySlotFirstObservation(t *testing.T) {
 		if fd != int(r.files[0].file.Fd()) {
 			if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); !errors.Is(err, unix.EBADF) {
 				t.Errorf("duplicate fd %d was not closed: %v", fd, err)
+			}
+		}
+	}
+}
+
+func TestSentrySlotUsageRegistrationLimits(t *testing.T) {
+	s := newUsageService()
+	defer s.close()
+	var r managedFilesystems
+	if err := s.register("root", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	for i := range maxDataDisks {
+		slot := &sentrySlot{disk: fmt.Sprintf("disk-%d", i), parentFD: -1}
+		for range 2 {
+			if err := s.trackSentrySlot(&r, slot); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if len(s.sources) != proto.MaxUsageFilesystems+1 {
+		t.Fatalf("unexpected source count %d", len(s.sources))
+	}
+	if err := s.trackSentrySlot(&r, &sentrySlot{disk: "overflow"}); err == nil {
+		t.Fatal("accepted more than the maximum number of filesystems")
+	}
+	s.close()
+	if err := s.trackSentrySlot(&r, &sentrySlot{disk: "disk-0"}); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("slot registration after close: %v", err)
+	}
+	if err := s.register("root", ""); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("registration after close: %v", err)
+	}
+}
+
+// Race coverage: the reverse channel can collect before the launch plan
+// finishes registering slots. Shutdown must close every published source.
+func TestRaceSentrySlotUsageRegistration(t *testing.T) {
+	for _, shutdown := range []bool{false, true} {
+		s := newUsageService()
+		s.sources[0].read = func() usageRawResult { return usageMemorySource(true) }
+		var r managedFilesystems
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			<-start
+			for range 16 {
+				res := s.collect(proto.UsageRequest{ReadBudgetNS: int64(time.Second)}, nil)
+				if len(res.Filesystems) != 0 {
+					t.Error("unmounted slot returned a usage row")
+				}
+			}
+		})
+		for i := range maxDataDisks {
+			slot := &sentrySlot{disk: fmt.Sprintf("disk-%d", i), parentFD: -1}
+			wg.Go(func() {
+				<-start
+				if err := s.trackSentrySlot(&r, slot); err != nil && !(shutdown && errors.Is(err, os.ErrClosed)) {
+					t.Error(err)
+				}
+			})
+		}
+		if shutdown {
+			wg.Go(func() { <-start; s.close() })
+		}
+		close(start)
+		wg.Wait()
+		if !shutdown && len(s.sources) != maxDataDisks+1 {
+			t.Fatalf("lost registration: %d sources", len(s.sources))
+		}
+		s.close()
+		for _, source := range s.sources {
+			if source.start(1, make(chan usageRawResult, 1)) {
+				t.Fatal("shutdown missed a registered source")
 			}
 		}
 	}

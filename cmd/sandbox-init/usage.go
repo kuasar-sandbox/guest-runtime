@@ -79,6 +79,7 @@ func (s *usageSource) stop() {
 
 type usageService struct {
 	mu          sync.Mutex
+	closed      bool
 	paused      bool
 	resuming    bool // admission reopened, but ACK/MUX/thaw not yet committed
 	generation  uint64
@@ -110,6 +111,23 @@ func usageMemorySource(isSentry bool) usageRawResult {
 
 var guestUsage = newUsageService()
 
+// The reverse channel can already be collecting while PID 1 installs the
+// launch mounts. Hold mu from this check through publication of the source.
+func (s *usageService) canRegisterLocked(disk string) (bool, error) {
+	if s.closed {
+		return false, os.ErrClosed
+	}
+	for _, source := range s.sources {
+		if source.disk == disk {
+			return false, nil
+		}
+	}
+	if len(s.sources) > proto.MaxUsageFilesystems { // includes the memory source
+		return false, errors.New("too many managed usage filesystems")
+	}
+	return true, nil
+}
+
 // Register runs only at controlled disk assembly, before switch-root hides the
 // original upper. CLOEXEC handles never enter application ExtraFiles. Keeping
 // the handles even with Host usage disabled allows enablement after restore;
@@ -117,13 +135,8 @@ var guestUsage = newUsageService()
 func (s *usageService) register(disk, path string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, source := range s.sources {
-		if source.disk == disk {
-			return nil
-		}
-	}
-	if len(s.sources) > proto.MaxUsageFilesystems {
-		return errors.New("too many managed usage filesystems")
+	if ok, err := s.canRegisterLocked(disk); !ok {
+		return err
 	}
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -149,7 +162,12 @@ func (s *usageService) register(disk, path string) error {
 
 // Reserve one independent worker before launch. Discovery shares the same
 // budget and busy gate as the read, so a slow disk cannot stall other rows.
-func (s *usageService) trackSentrySlot(r *managedFilesystems, slot *sentrySlot) {
+func (s *usageService) trackSentrySlot(r *managedFilesystems, slot *sentrySlot) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ok, err := s.canRegisterLocked(slot.disk); !ok {
+		return err
+	}
 	source := &usageSource{disk: slot.disk, slot: slot}
 	source.read = func() usageRawResult {
 		fs, err := slot.discover(r)
@@ -159,6 +177,7 @@ func (s *usageService) trackSentrySlot(r *managedFilesystems, slot *sentrySlot) 
 		return readUsageFilesystem(int(fs.file.Fd()), fs.disk, fs.incarnation(), false)
 	}
 	s.sources = append(s.sources, source)
+	return nil
 }
 
 func (fs *managedFilesystem) incarnation() string {
@@ -296,7 +315,7 @@ func (c usageIO) Write(b []byte) (int, error) {
 
 func (s *usageService) serve(c *vsockConn, first *proto.Message) {
 	s.mu.Lock()
-	if s.paused || s.conn != nil {
+	if s.closed || s.paused || s.conn != nil {
 		s.mu.Unlock()
 		_ = proto.WriteMessage(usageIO{c, time.Now().Add(100 * time.Millisecond)}, &proto.Message{Type: proto.TypeError, Msg: "usage busy"})
 		return
@@ -381,13 +400,7 @@ func (s *usageService) pauseLocked(ctx context.Context) error {
 	s.resuming = false
 	s.generation++
 	c, done := s.conn, s.connDone
-	if c != nil {
-		select {
-		case <-s.cancel:
-		default:
-			close(s.cancel)
-		}
-	}
+	s.cancelLocked()
 	s.mu.Unlock()
 	if c == nil {
 		return nil
@@ -427,8 +440,31 @@ func (s *usageService) commitResume(generation uint64) {
 	}
 	s.mu.Unlock()
 }
+
+func (s *usageService) cancelLocked() {
+	if s.conn != nil {
+		select {
+		case <-s.cancel:
+		default:
+			close(s.cancel)
+		}
+	}
+}
+
 func (s *usageService) close() {
-	for _, source := range s.sources {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	s.cancelLocked()
+	c, sources := s.conn, s.sources // closed prevents any further append
+	s.mu.Unlock()
+	if c != nil {
+		_ = c.shutdown()
+	}
+	for _, source := range sources {
 		source.stop()
 	}
 }
