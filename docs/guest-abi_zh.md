@@ -42,12 +42,23 @@ Sentry 必须将抽象 Unix 套接字前缀 `@kuasar-` 保留给外层 PID 命�
 中继退出会断开它承载的各流。回滚、恢复或中继丢失后，后续客户端通过新传输重连。
 主 stdio MUX、KVM 和 TAP 流量各自独立。
 
-`runtime_ready` 后、Launch 前由 Sentry 在内部将 EROFS 和 ext4 组装成 `/sysroot` 上的 Overlay。
-Guest 仅接受该文件系统作为根盘同步屏障。Sentry 同时可将最多八块静态数据盘挂载到受信任的
-Runtime Bundle 预留的 `/sysdisks/disk-N` 目录。每块盘采用可写 ext4 或 EROFS/ext4 Overlay。
-Launch 沿用磁盘序号、设备数量和 Overlay 标志。Guest 在此模式下不会打开这些设备名。
-它校验挂载的文件系统类型，为每块盘固定一个 `syncfs` 描述符，按既有子路径检查规则绑定指定目录。
-盘槽、延迟绑定及显式 ext4 discard 策略仍不支持。旧版 Bundle 拒绝数据盘。
+`runtime_ready` 后、Launch 前，Sentry 将 EROFS/ext4 Overlay 或可写 ext4 挂载到 `/sysroot`。
+最多八块数据盘使用受信任的 Runtime Bundle 预留的 `/sysdisks/disk-N` 目录。
+Sentry 在 Launch 前将静态盘挂到这些目录。Guest 校验文件系统类型，为每块盘固定一个
+`syncfs` 描述符，按既有规则绑定指定目录。设备名仅描述拓扑。此模式不支持显式 ext4 discard 策略。
+
+[Sandboxer RFC #625](https://github.com/kuasar-sandbox/sandboxer/issues/625)
+沿用 Hello 中的 `disk_slot_v1` 和 `disk_mount_projection_v1`。
+外层 PID 1 在切根前为每条单设备 `disk_slot_declared` 投影注册 `kuasar-slot` 触发点，
+包括冷启动时已绑定的槽位。挂载参数依次是十进制盘序号、冒号和规范化相对子路径的十六进制编码，
+整盘根的编码为空。最后在 `/sysroot` 发送 `seal` 结束注册。访问空槽返回 I/O 错误。
+绑定后首次访问时，Sentry 为整盘挂载一次 ext4，并按需投影目标目录。
+Sandboxer、Sentry 与 Runtime Bundle 需使用相互匹配的构建版本。
+
+外层 PID 1 保留设置了 CLOEXEC 的 `/sysdisks` 描述符。用量采集与静默流程仅用
+`openat` 查询其下的隐藏目录。未触发的槽位仍指向 Runtime EROFS，不产生用量行或同步操作。
+发现已挂载的 ext4 后，同一磁盘的所有投影共用一个持久描述符和用量身份。
+即使关闭用量采集，静默流程也会在冻结任务后重新检查。探测出错或文件系统类型异常将阻止捕获。
 
 Sentry 接管 TAP 配置，在来宾恢复握手前重建 socket。Launch 与 Restore 的 network 可省略或仅携带
 hostname（1 至 64 字节，禁止 NUL）。该模式跳过 virtio-net 查找与邻居表重置。旧版 Bundle 须省略此字段。
@@ -550,9 +561,9 @@ overlay 数据盘 N: erofs ro → /sysdisks/disk-N-lower;ext4 rw,discard → /sy
 每条映射:bind /sysdisks/disk-N/<subpath> → /sysroot<target>
 ```
 
-同一设备序号可以出现在多条映射中。`subpath` 是盘根内的相对目录，空串表示整盘根，旧制品也可能编码为 `.`。同一 slot 投影的源目录必须互不重叠。Guest 在安装前解析目标别名，逐对检查 slot 目标和其他有效挂载。宿主通过 `disk_slot_declared` 标记 slot 投影，包括在冷 Sandbox 制品中已绑定的 slot。`disk_slot` 仅对未绑定盘位请求 autofs，也用于识别旧宿主传来的空盘位。缺少的源目录在私有写层创建；源是符号链接、非目录或子挂载时访问失败。使用子目录或重复设备序号前，宿主检查 `runtime_ready` Hello 的 `disk_mount_projection_v1` 能力。
+同一设备序号可以出现在多条映射中。`subpath` 是盘根内的相对目录，空串表示整盘根，旧制品也可能编码为 `.`。同一 slot 投影的源目录必须互不重叠。Guest 在安装前解析目标别名，逐对检查 slot 目标和其他有效挂载。宿主通过 `disk_slot_declared` 标记 slot 投影，包括在冷 Sandbox 制品中已绑定的 slot。`disk_slot` 仅对未绑定盘位请求 Linux autofs，也用于识别旧宿主传来的空盘位。缺少的源目录在私有写层创建；源是符号链接、非目录或子挂载时访问失败。使用子目录或重复设备序号前，宿主检查 `runtime_ready` Hello 的 `disk_mount_projection_v1` 能力。
 
-单设备 `disk_slot` 在每个目标安装标准 autofs v5 直接触发点。Hello 中的 `disk_slot_v1` 表示内核提供 autofs。目录访问会打开块设备并尝试挂载。如果 VMM 不发送容量变更通知，动态盘位还需要 [Guest 内核在访问时刷新容量](vmlinux_zh.md)，才能挂载。空盘位使本次访问失败，并保留触发点。接入介质后首次成功访问挂载文件系统、投影对应子目录并继续查找。同盘各目标共用一个文件系统。应用 cgroup 无法直接打开盘位的块设备及别名。内存快照保存 autofs 句柄与已挂载的投影，Host 在恢复 Guest 前接回对应的盘内容。
+Linux 上，单设备 `disk_slot` 在每个目标安装标准 autofs v5 直接触发点。Hello 中的 `disk_slot_v1` 表示内核提供 autofs。目录访问会打开块设备并尝试挂载。如果 VMM 不发送容量变更通知，动态盘位还需要 [Guest 内核在访问时刷新容量](vmlinux_zh.md)，才能挂载。空盘位使本次访问失败，并保留触发点。接入介质后首次成功访问挂载文件系统、投影对应子目录并继续查找。同盘各目标共用一个文件系统。应用 cgroup 无法直接打开盘位的块设备及别名。内存快照保存 autofs 句柄与已挂载的投影，Host 在恢复 Guest 前接回对应的盘内容。
 
 `/sysdisks` 子树 switch-root 后不可见,但被 bind(及 overlayfs 对 lower/upper 的引用)持活——与
 root overlay 的 `/overlay/lower+upper` 隐藏后仍活、`/opt/sandbox-runtime` bind 同一机制。**恢复**时
@@ -923,7 +934,7 @@ Quiesce 在 Host `/vm.pause` 前建立一致的 Guest 内存/文件系统捕获�
 Host vsock 会话。MUX/forward registry、有界 close 和 CH restore transport reset
 共同建立外部会话边界；一次 SO_LINGER 返回不证明全部内核 socket 状态都已消失。
 
-**文件系统范围：** 外层在根盘设置和数据盘组装时、应用获得访问前，为实际可写 ext4
+**文件系统范围：** 在 Linux 上，外层在根盘设置和数据盘组装时、应用获得访问前，为实际可写 ext4
 登记持久、可读的目录 FD。Overlay 盘固定其 ext4 upper，而非 overlay 视图；单盘则
 直接固定该 ext4。同一文件系统的多个投影按设备身份去重，共用最初的 FD。尚未触发的
 slot 没有已组装文件系统需要同步。登记检查文件系统类型并拒绝替换身份；组装失败会

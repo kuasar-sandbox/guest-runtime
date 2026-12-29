@@ -63,15 +63,19 @@ func validateSentryLaunch(spec *proto.LaunchSpec) error {
 	if err := validateSentryNetwork(spec.Network); err != nil {
 		return err
 	}
-	if spec.Ext4Discard != "" || spec.DiskMountProjectionV1 {
-		return errors.New("sentry does not support ext4 discard policy or disk slots")
+	if spec.Ext4Discard != "" {
+		return errors.New("sentry does not support ext4 discard policy")
 	}
 	// Fixed disks are already mounted by the Sentry. DiskDevs still describes
 	// the Launch topology and is never used to open a device in this mode.
 	var disks uint16
+	hasSlots := false
 	for _, m := range spec.Mounts {
 		if m.DiskSlot || m.DiskSlotDeclared {
-			return errors.New("sentry does not support disk slots")
+			if !m.DiskSlotDeclared || m.Type != "disk" || m.DiskOverlay || strings.IndexByte(m.Subpath, 0) >= 0 {
+				return fmt.Errorf("invalid sentry disk %d slot", m.DiskIndex)
+			}
+			hasSlots = true
 		}
 		switch m.Type {
 		case "disk":
@@ -86,6 +90,9 @@ func validateSentryLaunch(spec *proto.LaunchSpec) error {
 		default:
 			return fmt.Errorf("unsupported sentry mount type %q", m.Type)
 		}
+	}
+	if spec.DiskMountProjectionV1 && !hasSlots {
+		return errors.New("sentry projection guard without a declared slot")
 	}
 	// Every configured data disk has at least one projection. Mount order
 	// is independent of disk order, and an ordinal can appear several times.
