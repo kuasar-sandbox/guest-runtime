@@ -222,6 +222,8 @@ type FileSpec struct {
 	Mode     string `json:"mode,omitempty"`
 	Owner    string `json:"owner,omitempty"`
 	ReadOnly bool   `json:"read_only,omitempty"`
+	// ManagedNetwork marks a cold, instance-only hosts or resolv.conf bind.
+	ManagedNetwork bool `json:"managed_network,omitempty"`
 }
 
 // InitSpec is one one-shot init command run (in order, to completion)
@@ -409,7 +411,7 @@ type Message struct {
 	// channel set the guest actually established (the host bridges
 	// exactly these MUX streams). Current restore_ack / attach_ack handlers
 	// always send AppStateRunning; they do not derive an exited state.
-	// These ACKs precede thaw and are not application-health guarantees.
+	// These ACKs follow thaw and are not application-health guarantees.
 	Stdio    *StdioSpec `json:"stdio,omitempty"`
 	AppState string     `json:"app_state,omitempty"`
 
@@ -457,7 +459,7 @@ type Message struct {
 	// restore: host wall clock (UnixNano) captured just before the
 	// notify is sent. A snapshot's CLOCK_REALTIME is reloaded verbatim
 	// by CH on restore, so the guest's wall clock is stale by the whole
-	// dormant interval. The guest attempts CLOCK_REALTIME adjustment when
+	// dormant interval. A KVM guest attempts CLOCK_REALTIME adjustment when
 	// this is positive; failure is logged and does not prevent ACK.
 	// Attach omits it for a live VM.
 	WallclockNs int64 `json:"wallclock_ns,omitempty"`
@@ -467,6 +469,9 @@ type Message struct {
 	// not prevent ACK, so ACK does not prove a new network identity was applied.
 	// nil keeps snapshot networking. Cold start carries network via LaunchSpec.
 	Network *NetworkSpec `json:"network,omitempty"`
+
+	// Only TypeRestoreNetworkFiles may carry replacement network file text.
+	NetworkFiles *NetworkFiles `json:"network_files,omitempty"`
 
 	// mem_report: guest → host periodic /proc/meminfo observation. Balloon
 	// current is deliberately absent; the host obtains it from CH vm.info.

@@ -22,6 +22,9 @@ type UsageRequest struct {
 	RunEpoch     string `json:"run_epoch"`
 	RequestID    uint64 `json:"request_id,string"`
 	ReadBudgetNS int64  `json:"read_budget_ns,string"`
+	// ManagedOverlayV1 opts in to StatFS from a Sentry-managed overlay.
+	// Older Hosts only accept an ext4 upper, so absence retains unsupported.
+	ManagedOverlayV1 bool `json:"managed_overlay_v1,omitempty"`
 }
 
 // UsageReadState describes one newly executed raw read, or its absence. It has
