@@ -197,8 +197,21 @@ func TestUsageFilesystemHandleOwnership(t *testing.T) {
 	if closes.Load() != 0 {
 		t.Fatal("service closed a handle still owned by its blocked read")
 	}
-	if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err != nil {
-		t.Fatalf("blocked read lost its filesystem handle: %v", err)
+	// The memory worker may still be opening /proc files after the read
+	// deadline. A descriptor number can be reused immediately after close.
+	ownsDirectory := func(n int) bool {
+		t.Helper()
+		var current unix.Stat_t
+		if err := unix.Fstat(n, &current); err != nil {
+			if errors.Is(err, unix.EBADF) {
+				return false
+			}
+			t.Fatalf("fstat fd %d: %v", n, err)
+		}
+		return current.Dev == st.Dev && current.Ino == st.Ino
+	}
+	if !ownsDirectory(fd) {
+		t.Fatal("blocked read lost its filesystem handle")
 	}
 	releaseOnce.Do(func() { close(release) })
 	waitUsageDone(t, closed)
@@ -208,8 +221,19 @@ func TestUsageFilesystemHandleOwnership(t *testing.T) {
 	if closes.Load() != 1 {
 		t.Fatalf("filesystem handle closed %d times", closes.Load())
 	}
-	if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); !errors.Is(err, unix.EBADF) {
-		t.Fatalf("completed owner left its handle open: %v", err)
+	// Check every descriptor so a leaked duplicate also fails this test.
+	entries, err = os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		n, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ownsDirectory(n) {
+			t.Fatalf("completed owner left its directory open on fd %d", n)
+		}
 	}
 	if source.start(1, make(chan usageRawResult, 1)) {
 		t.Fatal("closed source accepted a replacement worker")
