@@ -89,14 +89,21 @@ type usageService struct {
 }
 
 func newUsageService() *usageService {
-	memory := &usageSource{read: func() usageRawResult {
-		m, err := readUsageMemory()
-		if err != nil && m.Status == "" {
-			m.Status = proto.UsageInvalid
-		}
-		return usageRawResult{memory: m}
-	}}
+	memory := &usageSource{read: func() usageRawResult { return usageMemorySource(sentry != nil) }}
 	return &usageService{sources: []*usageSource{memory}}
+}
+
+func usageMemorySource(isSentry bool) usageRawResult {
+	// Sentry has no Linux zone/buddy/PCP accounting. Host cgroup
+	// charges are a separate measurement, not emulated Guest RAM.
+	if isSentry {
+		return usageRawResult{memory: proto.UsageMemory{UsageReadState: proto.UsageReadState{Status: proto.UsageUnsupported}}}
+	}
+	m, err := readUsageMemory()
+	if err != nil && m.Status == "" {
+		m.Status = proto.UsageInvalid
+	}
+	return usageRawResult{memory: m}
 }
 
 var guestUsage = newUsageService()
@@ -127,13 +134,17 @@ func (s *usageService) register(disk, path string) error {
 		return err
 	}
 	incarnation := fmt.Sprintf("%s/%d", disk, st.Dev)
+	// Registration follows managed filesystem validation, before the
+	// workload can replace paths. Never accept a generic Linux overlay.
+	managedOverlay := sentry != nil && supportedManagedFilesystem(true, disk, path, unix.OVERLAYFS_SUPER_MAGIC, true)
 	source := &usageSource{disk: disk, incarnation: incarnation, close: func() { _ = f.Close() }}
 	source.read = func() usageRawResult {
 		r := proto.UsageFilesystem{Disk: disk, Incarnation: incarnation, UsageReadState: proto.UsageReadState{Status: proto.UsageOK}}
 		var stat unix.Statfs_t
 		if err := unix.Fstatfs(fd, &stat); err != nil {
 			r.Status = proto.UsageError
-		} else if stat.Bsize <= 0 || stat.Frsize < 0 || uint64(stat.Type) != unix.EXT4_SUPER_MAGIC {
+		} else if stat.Bsize <= 0 || stat.Frsize < 0 || (uint64(stat.Type) != unix.EXT4_SUPER_MAGIC &&
+			!(managedOverlay && uint64(stat.Type) == unix.OVERLAYFS_SUPER_MAGIC)) {
 			r.Status = proto.UsageUnsupported
 		} else {
 			r.Blocks, r.BFree = usageUint(stat.Blocks), usageUint(stat.Bfree)
@@ -178,7 +189,12 @@ func (s *usageService) collect(req proto.UsageRequest, cancel <-chan struct{}) p
 			if value.index == 0 {
 				r.Memory = value.memory
 			} else {
-				r.Filesystems[value.index-1] = value.filesystem
+				fs := value.filesystem
+				if !req.ManagedOverlayV1 && fs.Type != nil && *fs.Type == unix.OVERLAYFS_SUPER_MAGIC {
+					fs = proto.UsageFilesystem{Disk: fs.Disk, Incarnation: fs.Incarnation,
+						UsageReadState: proto.UsageReadState{Status: proto.UsageUnsupported, DurationNS: fs.DurationNS}}
+				}
+				r.Filesystems[value.index-1] = fs
 			}
 		case <-timer.C:
 			return r

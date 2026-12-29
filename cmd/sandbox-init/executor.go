@@ -20,6 +20,7 @@ import (
 // execution. Production management uses executorClient; supervisorState owns
 // these operations inside the inner init. No user process runs in the outer.
 type executionControl interface {
+	refreshNetworkFiles(*proto.NetworkFiles) error
 	stdioSpec() proto.StdioSpec
 	runSession(*vsockConn, *proto.Message) (bool, error)
 	quiesce(context.Context) error
@@ -28,6 +29,9 @@ type executionControl interface {
 }
 
 type executorClient struct {
+	primaryMu    sync.Mutex
+	primaryPIDFD *os.File // current generation, only for managed network files
+
 	link        *executorLink
 	process     *os.Process
 	spec        *proto.LaunchSpec
@@ -184,6 +188,16 @@ func (c *executorClient) handleEvent(msg executorMessage, fd *int) (executorMess
 			return executorMessage{}, errors.New("missing primary pidfd")
 		}
 		pid, err := outerPIDFromFD(*fd)
+		if err == nil && len(guestNetworkFiles) != 0 {
+			// The same pre-exec identity gate runs on every in-place restart.
+			c.primaryMu.Lock()
+			if c.primaryPIDFD != nil {
+				_ = c.primaryPIDFD.Close()
+			}
+			c.primaryPIDFD = os.NewFile(uintptr(*fd), "primary-pidfd")
+			*fd = -1
+			c.primaryMu.Unlock()
+		}
 		return executorMessage{PID: pid}, err
 	case "started":
 		if msg.PID <= 0 {

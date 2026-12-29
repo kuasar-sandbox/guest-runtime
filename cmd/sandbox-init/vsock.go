@@ -367,8 +367,12 @@ func (l *managementListener) handle(c *vsockConn, sequence uint64, execution exe
 		return false
 	}
 	received := time.Now()
+	if req.NetworkFiles != nil && req.Type != proto.TypeRestoreNetworkFiles {
+		_ = proto.WriteMessage(c, &proto.Message{Type: proto.TypeError, Msg: "network file updates require restore_network_files"})
+		return false
+	}
 	switch req.Type {
-	case proto.TypeQuiesce, proto.TypeRestore, proto.TypeAttach:
+	case proto.TypeQuiesce, proto.TypeRestore, proto.TypeRestoreNetworkFiles, proto.TypeAttach:
 		managementLifecycle.Lock()
 		defer managementLifecycle.Unlock()
 		// Advance even on failure: an earlier request must never undo a
@@ -420,7 +424,7 @@ func (l *managementListener) handle(c *vsockConn, sequence uint64, execution exe
 		}
 		return handed
 
-	case proto.TypeRestore:
+	case proto.TypeRestore, proto.TypeRestoreNetworkFiles:
 		if sentry != nil {
 			if err := validateSentryNetwork(req.Network); err != nil {
 				_ = proto.WriteMessage(c, &proto.Message{Type: proto.TypeError, Msg: err.Error()})
@@ -440,13 +444,20 @@ func (l *managementListener) handle(c *vsockConn, sequence uint64, execution exe
 			return false
 		}
 		logf("reverse-channel: restore epoch=%d — re-establishing stdio MUX", req.Epoch)
+		if req.Type == proto.TypeRestoreNetworkFiles {
+			if err := execution.refreshNetworkFiles(req.NetworkFiles); err != nil {
+				reportManagementFailure(c, "restore network files", err)
+				return false
+			}
+		}
+		// Sentry already re-establishes wall time when loading kernel state.
 		// CH reloaded the snapshot's CLOCK_REALTIME verbatim, so the
 		// guest wall clock is stale by the whole dormant interval. Jump
 		// it to the host's now before the post-reattach thaw, so the
 		// thawed app never observes the stale clock. Monotonic clocks are
 		// unaffected (Go timers, ping RTT, mem_report ticker keep
 		// running). Best-effort: a failure just leaves the stale clock.
-		if req.WallclockNs > 0 {
+		if sentry == nil && req.WallclockNs > 0 {
 			ts := unix.NsecToTimespec(req.WallclockNs)
 			if err := unix.ClockSettime(unix.CLOCK_REALTIME, &ts); err != nil {
 				logf("reverse-channel: restore clock_settime: %v", err)

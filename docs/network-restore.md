@@ -154,3 +154,26 @@ separate packet classifier. Real VM validation uses the production configuration
 and the newly built init/kernel, with baseline/feature pairs measuring the Guest
 network phase separately from Host restore readiness. Report observed sample
 counts and quantiles; historical prototype timings are not production results.
+
+## Managed network files in a memory restore
+
+On cold launch, a matching Sandboxer marks ephemeral projections for
+`/etc/hosts` and `/etc/resolv.conf`. PID 1 holds the staging descriptors.
+Ordinary restore and attach keep the bytes captured at checkpoint. To
+replace either file, send the complete text with the dedicated
+`restore_network_files` request. An empty string clears the file.
+The guest checks the outer, executor and primary process views and verifies
+the previous contents before writing
+through the retained descriptors while the workload is still frozen.
+Read-only projections stay read-only. Missing pins, changed files, an
+older guest and write errors fail the handoff. Discard the destination
+and retry from the source snapshot. Restart or notify applications that
+cache resolver results as needed. The guest does not infer replacements
+from a new hostname or replay other injected files.
+
+On Sentry, the runtime supplies wall time and restores the network stack
+before the guest handshake. Linux virtio network cleanup and wall-clock
+correction remain specific to the VM path. Memory usage from Linux zone
+files is unsupported on Sentry. A host requesting `managed_overlay_v1`
+can read StatFS for registered Sentry overlays. Other hosts retain the
+previous unsupported status for these mounts.

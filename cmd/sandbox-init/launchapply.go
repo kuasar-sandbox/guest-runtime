@@ -246,8 +246,8 @@ func parseMountOptions(opts string) (uintptr, string) {
 // content is written to /run/.inject/<i> (memory only), then bind-mounted
 // onto the target path, then the staging mount is lazily detached (the
 // per-file binds keep the tmpfs inodes alive). Content never lands on the
-// writable disk, so this is safe for secrets. Used both at cold start and
-// at restore (per-instance injection). ReadOnly → bind then remount RO.
+// writable disk. Memory snapshots can retain it. Injection runs only at
+// cold launch. Restore updates explicitly managed network inodes in place.
 func applyFiles(files []proto.FileSpec) error {
 	if len(files) == 0 {
 		return nil
@@ -260,6 +260,9 @@ func applyFiles(files []proto.FileSpec) error {
 	}
 	defer func() { _ = unix.Unmount(fileInjectStage, unix.MNT_DETACH) }()
 
+	var managed networkFilePins
+	// Close all pins on a partial launch. On success PID 1 keeps ownership.
+	defer func() { managed.close() }()
 	for i, f := range files {
 		src := fmt.Sprintf("%s/%d", fileInjectStage, i)
 		mode := parseFileMode(f.Mode, 0o644)
@@ -288,7 +291,14 @@ func applyFiles(files []proto.FileSpec) error {
 				return fmt.Errorf("remount ro %s: %w", f.Path, err)
 			}
 		}
+		if f.ManagedNetwork {
+			if err := managed.pin(src, f); err != nil {
+				return err
+			}
+		}
 	}
+	guestNetworkFiles = managed
+	managed = nil
 	return nil
 }
 
