@@ -58,7 +58,8 @@ func supportedManagedFilesystem(inSentry bool, disk, path string, kind uint64, o
 		return !overlay && kind == unix.EXT4_SUPER_MAGIC
 	}
 	if disk == "root" {
-		return path == "/sysroot" && overlay && kind == unix.OVERLAYFS_SUPER_MAGIC
+		return path == "/sysroot" && ((overlay && kind == unix.OVERLAYFS_SUPER_MAGIC) ||
+			(!overlay && kind == unix.EXT4_SUPER_MAGIC))
 	}
 	// Only the trusted bundle's fixed staging directories are valid. An
 	// unbound directory would otherwise refer to the read-only runtime.
