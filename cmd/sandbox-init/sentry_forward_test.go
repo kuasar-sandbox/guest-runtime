@@ -181,13 +181,21 @@ func TestRaceSentryForwardReset(t *testing.T) {
 		}
 		return local, guest, func() {
 			t.Helper()
+			deadline := time.NewTimer(2 * time.Second)
+			defer deadline.Stop()
 			select {
 			case <-stop:
-			case <-time.After(2 * time.Second):
+			case <-deadline.C:
 				t.Fatal("host relay still active")
 			}
-			if n := client.NumStreams(); n != 0 {
-				t.Fatalf("streams still registered: %d", n)
+			// On remote reset yamux wakes the relay before removing the
+			// stream. Wait for both events within the same shutdown budget.
+			for n := client.NumStreams(); n != 0; n = client.NumStreams() {
+				select {
+				case <-deadline.C:
+					t.Fatalf("streams still registered: %d", n)
+				case <-time.After(time.Millisecond):
+				}
 			}
 		}
 	}
