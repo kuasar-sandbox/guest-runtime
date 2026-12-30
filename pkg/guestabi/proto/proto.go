@@ -200,7 +200,7 @@ type MountSpec struct {
 	Options string `json:"options,omitempty"`
 
 	Subpath          string   `json:"subpath,omitempty"`            // directory relative to the assembled disk root
-	DiskSlot         bool     `json:"disk_slot,omitempty"`          // install a direct autofs trigger for this slot
+	DiskSlot         bool     `json:"disk_slot,omitempty"`          // unbound slot (direct autofs trigger on Linux)
 	DiskSlotDeclared bool     `json:"disk_slot_declared,omitempty"` // declared slot, including an already bound disk on cold launch
 	DiskIndex        int      `json:"disk_index,omitempty"`
 	DiskOverlay      bool     `json:"disk_overlay,omitempty"`

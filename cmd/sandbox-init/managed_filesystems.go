@@ -21,8 +21,9 @@ type managedFilesystem struct {
 }
 
 type managedFilesystems struct {
-	mu    sync.Mutex
-	files []*managedFilesystem
+	mu          sync.Mutex
+	files       []*managedFilesystem
+	sentrySlots []*sentrySlot // fixed before switch-root
 	// A writeback error may be reported only once. Retain it for this Guest
 	// generation: a later zero result does not prove the lost write recovered.
 	failure error
@@ -77,19 +78,25 @@ func supportedManagedFilesystem(inSentry bool, disk, path string, kind uint64, o
 // add consumes file on every path. Managed disks do not change filesystem
 // identity during a Guest lifetime; cold launch builds a new registry.
 func (r *managedFilesystems) add(disk string, file *os.File, dev uint64) error {
+	_, err := r.retain(disk, file, dev)
+	return err
+}
+
+func (r *managedFilesystems) retain(disk string, file *os.File, dev uint64) (*managedFilesystem, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, old := range r.files {
 		if old.disk == disk && old.dev != dev {
 			_ = file.Close()
-			return fmt.Errorf("managed disk %s changed filesystem identity", disk)
+			return nil, fmt.Errorf("managed disk %s changed filesystem identity", disk)
 		}
 		if old.dev == dev {
-			return file.Close()
+			return old, file.Close()
 		}
 	}
-	r.files = append(r.files, &managedFilesystem{disk: disk, file: file, dev: dev})
-	return nil
+	fs := &managedFilesystem{disk: disk, file: file, dev: dev}
+	r.files = append(r.files, fs)
+	return fs, nil
 }
 
 func (r *managedFilesystems) sync() error { return r.syncWith(unix.Syncfs) }
@@ -104,6 +111,13 @@ func (r *managedFilesystems) checkCaptureStart() error {
 }
 
 func (r *managedFilesystems) syncWith(syncfs func(int) error) error {
+	// Workload tasks have frozen. Include slots first touched since the
+	// last usage sample, even when observations are disabled entirely.
+	for _, slot := range r.sentrySlots {
+		if _, err := slot.discover(r); err != nil {
+			return fmt.Errorf("quiesce: inspect %s: %w", slot.disk, err)
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.failure != nil {

@@ -58,16 +58,30 @@ A relay exit disconnects its streams. After rollback, restore or relay loss,
 subsequent clients reconnect through a fresh transport. The primary stdio MUX,
 KVM and TAP traffic remain independent.
 
-After `runtime_ready`, Sentry mounts its own EROFS/ext4 overlay at `/sysroot`
-before Launch. The Guest accepts only this filesystem for the root sync
-barrier. Sentry also mounts up to eight static data disks at the trusted
-Runtime Bundle's pre-created `/sysdisks/disk-N` directories. Each mount is a
-writable ext4 or an EROFS/ext4 overlay. Launch uses the ordinary disk index,
-device count and overlay flag. The Guest never opens the device names in
-Sentry mode. It checks the filesystem type, pins one descriptor per disk for
-`syncfs`, and binds the requested directories with the usual subpath checks.
-Disk slots, deferred binding and explicit ext4 discard policy are unsupported.
-Older bundles reject data disks.
+After `runtime_ready` and before Launch, Sentry mounts an EROFS/ext4 overlay
+or a writable ext4 root at `/sysroot`. Up to eight data disks share the
+trusted Runtime Bundle's `/sysdisks/disk-N` staging directories. Sentry mounts
+static disks there before Launch. Guest validates the filesystem type, pins
+a descriptor for `syncfs` and binds the requested directories. Disk device
+names describe topology only. Explicit ext4 discard policy is unsupported.
+
+[Sandboxer RFC #625](https://github.com/kuasar-sandbox/sandboxer/issues/625)
+uses the existing `disk_slot_v1` and `disk_mount_projection_v1` Hello fields.
+For each single-device `disk_slot_declared` projection, including cold-start
+bindings, outer PID 1 registers a `kuasar-slot` trigger before switch-root.
+The mount data is the decimal disk ordinal, a colon and the hex-encoded
+canonical relative subpath (empty for the whole disk). A final `seal` on
+`/sysroot` closes registration. An empty slot returns an I/O error on access.
+After binding, first access mounts ext4 once per disk and projects the
+requested directory. Use matched Sandboxer, Sentry and Runtime Bundle builds.
+
+Outer PID 1 retains a close-on-exec descriptor for `/sysdisks`. Usage workers
+and quiesce inspect only its hidden children with `openat`. An untouched slot
+still points to the runtime EROFS and has no usage row or sync operation.
+Once a mounted ext4 is observed, all its projections share one persistent
+descriptor and usage identity. Quiesce repeats discovery after freezing tasks
+even when usage is disabled. A failed probe or unexpected filesystem blocks
+capture.
 
 The Sentry owns TAP configuration and restores sockets before the
 guest restore exchange. Launch and Restore accept an absent network field
@@ -754,7 +768,7 @@ writable disk. Existing symbolic links, non-directories and submounts fail sourc
 resolution. Hosts require `disk_mount_projection_v1` in the runtime-ready
 Hello for a non-root subpath or repeated ordinal.
 
-For a single-device `disk_slot`, the runtime-ready Hello advertises
+On Linux, for a single-device `disk_slot`, the runtime-ready Hello advertises
 `disk_slot_v1` when the kernel exposes autofs. Each destination gets an autofs
 v5 direct trigger. An access opens the block device and attempts to mount its
 filesystem. For dynamic slots on a VMM
@@ -1254,7 +1268,7 @@ and CH's restore transport reset jointly establish the external-session
 boundary; a single SO_LINGER return does not prove that all kernel socket
 state has disappeared.
 
-**Filesystem scope:** the outer registers a persistent, readable directory
+**Filesystem scope:** on Linux the outer registers a persistent, readable directory
 FD for the actual writable ext4 at root setup and data-disk assembly, before
 application access. For overlay disks it pins the ext4 upper, not the overlay
 view; for a single disk it pins that ext4 directly. Multiple projections of
@@ -2446,5 +2460,5 @@ existing resource controller.
 
 Hosts mark projections of a declared slot with `disk_slot_declared`, including
 a slot already bound in a cold Sandbox artifact. `disk_slot` independently
-requests autofs for an unbound slot and also identifies slots sent by older
+requests Linux autofs for an unbound slot and also identifies slots sent by older
 hosts. Ordinary projections retain their original mount ordering.

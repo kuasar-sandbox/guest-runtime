@@ -76,7 +76,7 @@ func TestSentryStaticDataDisks(t *testing.T) {
 		{Type: "disk", DiskDevs: overlay.DiskDevs},
 		{Type: "disk", Source: "/dev/vdc", DiskDevs: single.DiskDevs},
 		{Type: "disk", DiskSlot: true, DiskDevs: single.DiskDevs},
-		{Type: "disk", DiskSlotDeclared: true, DiskDevs: single.DiskDevs},
+		{Type: "disk", DiskSlotDeclared: true, DiskOverlay: true, DiskDevs: overlay.DiskDevs},
 		{Type: "tmpfs", DiskDevs: single.DiskDevs},
 		{Type: "empty", DiskOverlay: true},
 		{Type: "empty", DiskIndex: 1},

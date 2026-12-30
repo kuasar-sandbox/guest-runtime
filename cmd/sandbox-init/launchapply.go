@@ -54,6 +54,20 @@ func applyVolumeMounts(spec *proto.LaunchSpec, ext4Options, runDir string) error
 			if err != nil {
 				return err
 			}
+			if sentry != nil && m.DiskSlotDeclared {
+				// Cold-start bindings also stay lazy. Never open a trigger to
+				// discover whether a backing has been attached.
+				if !assembled[m.DiskIndex] {
+					if err := guestFilesystems.trackSentrySlot(guestUsage, m.DiskIndex); err != nil {
+						return fmt.Errorf("track sentry slot %d: %w", m.DiskIndex, err)
+					}
+					assembled[m.DiskIndex] = true
+				}
+				if err := mountSentrySlot(dir, sentrySlotData(m)); err != nil {
+					return fmt.Errorf("sentry slot %d trigger %s: %w", m.DiskIndex, m.Target, err)
+				}
+				continue
+			}
 			if m.DiskSlot {
 				if err := guestSlots.install(m, dir, ext4Options); err != nil {
 					return fmt.Errorf("disk %d trigger %s: %w", m.DiskIndex, m.Target, err)
@@ -75,6 +89,11 @@ func applyVolumeMounts(spec *proto.LaunchSpec, ext4Options, runDir string) error
 			if err := projectDiskDirectory(asm, m.Subpath, dir); err != nil {
 				return fmt.Errorf("disk %d project %q to %s: %w", m.DiskIndex, m.Subpath, m.Target, err)
 			}
+		}
+	}
+	if len(guestFilesystems.sentrySlots) != 0 {
+		if err := mountSentrySlot("/sysroot", "seal"); err != nil {
+			return fmt.Errorf("seal sentry disk slots: %w", err)
 		}
 	}
 	return nil

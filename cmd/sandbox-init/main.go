@@ -508,7 +508,9 @@ func waitForLaunch() (*proto.LaunchSpec, *vsockConn, error) {
 	hello := &proto.Message{Type: proto.TypeHello, Phase: "runtime_ready", InitialLaunchStateV1: true, SystemdV1: true}
 	// Both executors support subpaths and repeated projections of static disks.
 	hello.DiskMountProjectionV1 = true
-	if sentry == nil {
+	if sentry != nil {
+		hello.DiskSlotV1 = true
+	} else {
 		hello.Ext4DiscardV1 = true
 		hello.DiskSlotV1 = diskSlotSupported()
 	}

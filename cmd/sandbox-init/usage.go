@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -25,6 +26,7 @@ type usageSource struct {
 	mu                sync.Mutex
 	busy, closed      bool
 	disk, incarnation string
+	slot              *sentrySlot
 	read              func() usageRawResult
 	close             func()
 }
@@ -77,6 +79,7 @@ func (s *usageSource) stop() {
 
 type usageService struct {
 	mu          sync.Mutex
+	closed      bool
 	paused      bool
 	resuming    bool // admission reopened, but ACK/MUX/thaw not yet committed
 	generation  uint64
@@ -108,6 +111,23 @@ func usageMemorySource(isSentry bool) usageRawResult {
 
 var guestUsage = newUsageService()
 
+// The reverse channel can already be collecting while PID 1 installs the
+// launch mounts. Hold mu from this check through publication of the source.
+func (s *usageService) canRegisterLocked(disk string) (bool, error) {
+	if s.closed {
+		return false, os.ErrClosed
+	}
+	for _, source := range s.sources {
+		if source.disk == disk {
+			return false, nil
+		}
+	}
+	if len(s.sources) > proto.MaxUsageFilesystems { // includes the memory source
+		return false, errors.New("too many managed usage filesystems")
+	}
+	return true, nil
+}
+
 // Register runs only at controlled disk assembly, before switch-root hides the
 // original upper. CLOEXEC handles never enter application ExtraFiles. Keeping
 // the handles even with Host usage disabled allows enablement after restore;
@@ -115,13 +135,8 @@ var guestUsage = newUsageService()
 func (s *usageService) register(disk, path string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, source := range s.sources {
-		if source.disk == disk {
-			return nil
-		}
-	}
-	if len(s.sources) > proto.MaxUsageFilesystems {
-		return errors.New("too many managed usage filesystems")
+	if ok, err := s.canRegisterLocked(disk); !ok {
+		return err
 	}
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -139,21 +154,49 @@ func (s *usageService) register(disk, path string) error {
 	managedOverlay := sentry != nil && supportedManagedFilesystem(true, disk, path, unix.OVERLAYFS_SUPER_MAGIC, true)
 	source := &usageSource{disk: disk, incarnation: incarnation, close: func() { _ = f.Close() }}
 	source.read = func() usageRawResult {
-		r := proto.UsageFilesystem{Disk: disk, Incarnation: incarnation, UsageReadState: proto.UsageReadState{Status: proto.UsageOK}}
-		var stat unix.Statfs_t
-		if err := unix.Fstatfs(fd, &stat); err != nil {
-			r.Status = proto.UsageError
-		} else if stat.Bsize <= 0 || stat.Frsize < 0 || (uint64(stat.Type) != unix.EXT4_SUPER_MAGIC &&
-			!(managedOverlay && uint64(stat.Type) == unix.OVERLAYFS_SUPER_MAGIC)) {
-			r.Status = proto.UsageUnsupported
-		} else {
-			r.Blocks, r.BFree = usageUint(stat.Blocks), usageUint(stat.Bfree)
-			r.BlockSize, r.FragmentSize, r.Type = usageUint(uint64(stat.Bsize)), usageUint(uint64(stat.Frsize)), usageUint(uint64(stat.Type))
-		}
-		return usageRawResult{filesystem: r}
+		return readUsageFilesystem(fd, disk, incarnation, managedOverlay)
 	}
 	s.sources = append(s.sources, source)
 	return nil
+}
+
+// Reserve one independent worker before launch. Discovery shares the same
+// budget and busy gate as the read, so a slow disk cannot stall other rows.
+func (s *usageService) trackSentrySlot(r *managedFilesystems, slot *sentrySlot) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ok, err := s.canRegisterLocked(slot.disk); !ok {
+		return err
+	}
+	source := &usageSource{disk: slot.disk, slot: slot}
+	source.read = func() usageRawResult {
+		fs, err := slot.discover(r)
+		if err != nil || fs == nil {
+			return usageRawResult{}
+		}
+		return readUsageFilesystem(int(fs.file.Fd()), fs.disk, fs.incarnation(), false)
+	}
+	s.sources = append(s.sources, source)
+	return nil
+}
+
+func (fs *managedFilesystem) incarnation() string {
+	return fmt.Sprintf("%s/%d", fs.disk, fs.dev)
+}
+
+func readUsageFilesystem(fd int, disk, incarnation string, managedOverlay bool) usageRawResult {
+	r := proto.UsageFilesystem{Disk: disk, Incarnation: incarnation, UsageReadState: proto.UsageReadState{Status: proto.UsageOK}}
+	var stat unix.Statfs_t
+	if err := unix.Fstatfs(fd, &stat); err != nil {
+		r.Status = proto.UsageError
+	} else if stat.Bsize <= 0 || stat.Frsize < 0 || (uint64(stat.Type) != unix.EXT4_SUPER_MAGIC &&
+		!(managedOverlay && uint64(stat.Type) == unix.OVERLAYFS_SUPER_MAGIC)) {
+		r.Status = proto.UsageUnsupported
+	} else {
+		r.Blocks, r.BFree = usageUint(stat.Blocks), usageUint(stat.Bfree)
+		r.BlockSize, r.FragmentSize, r.Type = usageUint(uint64(stat.Bsize)), usageUint(uint64(stat.Frsize)), usageUint(uint64(stat.Type))
+	}
+	return usageRawResult{filesystem: r}
 }
 
 func (s *usageService) collect(req proto.UsageRequest, cancel <-chan struct{}) proto.UsageResponse {
@@ -163,7 +206,15 @@ func (s *usageService) collect(req proto.UsageRequest, cancel <-chan struct{}) p
 	s.mu.Unlock()
 	r.Filesystems = make([]proto.UsageFilesystem, len(sources)-1)
 	for i, source := range sources[1:] {
-		r.Filesystems[i] = proto.UsageFilesystem{Disk: source.disk, Incarnation: source.incarnation, UsageReadState: proto.UsageReadState{Status: proto.UsageTimeout}}
+		incarnation := source.incarnation
+		if source.slot != nil {
+			fs := source.slot.mounted.Load()
+			if fs == nil {
+				continue // no identity until Sentry publishes the mounted filesystem
+			}
+			incarnation = fs.incarnation()
+		}
+		r.Filesystems[i] = proto.UsageFilesystem{Disk: source.disk, Incarnation: incarnation, UsageReadState: proto.UsageReadState{Status: proto.UsageTimeout}}
 	}
 	out := make(chan usageRawResult, len(sources))
 	deadline := time.Now().Add(time.Duration(req.ReadBudgetNS))
@@ -179,11 +230,12 @@ func (s *usageService) collect(req proto.UsageRequest, cancel <-chan struct{}) p
 			r.Filesystems[i-1].Status = proto.UsageBusy
 		}
 	}
+collect:
 	for pending > 0 {
 		select {
 		case value := <-out:
 			if !time.Now().Before(deadline) {
-				return r
+				break collect
 			}
 			pending--
 			if value.index == 0 {
@@ -197,11 +249,12 @@ func (s *usageService) collect(req proto.UsageRequest, cancel <-chan struct{}) p
 				r.Filesystems[value.index-1] = fs
 			}
 		case <-timer.C:
-			return r
+			break collect
 		case <-cancel:
-			return r
+			break collect
 		}
 	}
+	r.Filesystems = slices.DeleteFunc(r.Filesystems, func(fs proto.UsageFilesystem) bool { return fs.Disk == "" })
 	return r
 }
 
@@ -262,7 +315,7 @@ func (c usageIO) Write(b []byte) (int, error) {
 
 func (s *usageService) serve(c *vsockConn, first *proto.Message) {
 	s.mu.Lock()
-	if s.paused || s.conn != nil {
+	if s.closed || s.paused || s.conn != nil {
 		s.mu.Unlock()
 		_ = proto.WriteMessage(usageIO{c, time.Now().Add(100 * time.Millisecond)}, &proto.Message{Type: proto.TypeError, Msg: "usage busy"})
 		return
@@ -347,13 +400,7 @@ func (s *usageService) pauseLocked(ctx context.Context) error {
 	s.resuming = false
 	s.generation++
 	c, done := s.conn, s.connDone
-	if c != nil {
-		select {
-		case <-s.cancel:
-		default:
-			close(s.cancel)
-		}
-	}
+	s.cancelLocked()
 	s.mu.Unlock()
 	if c == nil {
 		return nil
@@ -393,8 +440,31 @@ func (s *usageService) commitResume(generation uint64) {
 	}
 	s.mu.Unlock()
 }
+
+func (s *usageService) cancelLocked() {
+	if s.conn != nil {
+		select {
+		case <-s.cancel:
+		default:
+			close(s.cancel)
+		}
+	}
+}
+
 func (s *usageService) close() {
-	for _, source := range s.sources {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	s.cancelLocked()
+	c, sources := s.conn, s.sources // closed prevents any further append
+	s.mu.Unlock()
+	if c != nil {
+		_ = c.shutdown()
+	}
+	for _, source := range sources {
 		source.stop()
 	}
 }
