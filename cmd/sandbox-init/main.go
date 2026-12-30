@@ -278,6 +278,51 @@ func phaseBaseRuntime() error {
 	}
 
 	singleDiskRoot = singleDiskFromCmdline() // /proc is mounted now
+	// The native guest owns this devtmpfs and network namespace.
+	for _, link := range []struct{ name, target string }{
+		{"/dev/fd", "/proc/self/fd"},
+		{"/dev/stdin", "/proc/self/fd/0"},
+		{"/dev/stdout", "/proc/self/fd/1"},
+		{"/dev/stderr", "/proc/self/fd/2"},
+	} {
+		if err := os.Symlink(link.target, link.name); err != nil && !errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("create %s: %w", link.name, err)
+		}
+	}
+	for _, param := range []struct{ path, value string }{
+		{"/proc/sys/net/ipv4/ip_unprivileged_port_start", "0"},
+		{"/proc/sys/net/ipv4/ping_group_range", "0 2147483647"},
+	} {
+		if err := os.WriteFile(param.path, []byte(param.value), 0); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("configure %s: %w", param.path, err)
+		}
+	}
+	return raiseOpenFileLimit()
+}
+
+func raiseOpenFileLimit() error {
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+		return fmt.Errorf("read open file limit: %w", err)
+	}
+	const target = 1 << 20
+	if limit.Max >= target {
+		return nil
+	}
+	raw, err := os.ReadFile("/proc/sys/fs/nr_open")
+	if err != nil {
+		return fmt.Errorf("read nr_open: %w", err)
+	}
+	ceiling, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
+	if err != nil {
+		return fmt.Errorf("parse nr_open: %w", err)
+	}
+	if maxFiles := min(ceiling, target); limit.Max < maxFiles {
+		limit.Max = maxFiles
+		if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+			return fmt.Errorf("raise open file limit: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -387,7 +432,19 @@ func phaseWorkloadRoot(spec *proto.LaunchSpec) error {
 	if err := guestSlots.protectDevices(); err != nil {
 		return err
 	}
-	return ensureRunDirs("/", runMount, shmMount)
+	if err := ensureRunDirs("/", runMount, shmMount); err != nil {
+		return err
+	}
+	if sentry == nil {
+		// Bind the final visible tmpfs, after ensureRunDirs has restored it.
+		if err := os.MkdirAll("/dev/shm", 0o755); err != nil {
+			return fmt.Errorf("mkdir /dev/shm: %w", err)
+		}
+		if err := unix.Mount("/run/shm", "/dev/shm", "", unix.MS_BIND|unix.MS_REC, ""); err != nil {
+			return fmt.Errorf("bind /dev/shm: %w", err)
+		}
+	}
+	return nil
 }
 
 // phase1bSwitchRoot MS_MOVEs /proc /sys /dev (and any volume binds already
