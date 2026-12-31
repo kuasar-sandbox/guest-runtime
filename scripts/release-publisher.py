@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 SCRIPT = Path(__file__).resolve().parent
-STABLE = re.compile(r'(?:(runtime|vmlinux)-)?v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)')
+STABLE = re.compile(r'(?:(runtime|vmlinux|sentry)-)?v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)')
 VERSION = re.compile(STABLE.pattern + r'(?:-preview\.[0-9]{8}(?:\.[1-9][0-9]*)?)?')
 
 
@@ -52,7 +52,8 @@ def unit_for(repository, tag):
     match = VERSION.fullmatch(tag)
     require(match is not None, 'invalid component release version')
     if owner == 'guest-runtime':
-        require(match[1] in ('runtime', 'vmlinux'), 'guest-runtime tag requires its release unit')
+        require(match[1] in ('runtime', 'vmlinux', 'sentry'), 'guest-runtime tag requires its release unit')
+        require(match[1] != 'sentry' or STABLE.fullmatch(tag), 'Sentry requires a Stable tag')
         return match[1]
     require(owner in ('accelerator','connector','sandboxer','orchestrator') and match[1] is None,
             'release unit/tag mismatch')
@@ -61,7 +62,7 @@ def unit_for(repository, tag):
 
 def release_cli(command, tag, arch, *args):
     kind = os.environ.get('RELEASE_KIND')
-    unit = tag.split('-v', 1)[0] if tag.startswith(('runtime-v','vmlinux-v')) else None
+    unit = tag.split('-v', 1)[0] if tag.startswith(('runtime-v','vmlinux-v','sentry-v')) else None
     require(kind is None or kind == unit, 'RELEASE_KIND differs from tag')
     tooling = SCRIPT
     if command == 'validate' and unit == 'runtime' and os.environ.get('SANDBOXER_VERSION'):
@@ -94,6 +95,9 @@ def local_assets(bundle, expected):
 def validate_bundle(tag, arch, bundle, source_sha=None):
     environment = dict(os.environ)
     if source_sha is not None: environment['SOURCE_SHA'] = source_sha
+    if tag.startswith('sentry-v'):
+        # Candidate modules are suitable for local qualification only.
+        environment['REQUIRE_STABLE_SENTRY'] = '1'
     expected = names(tag, arch)
     before = local_assets(bundle, expected)
     if arch == 'all':
@@ -188,6 +192,8 @@ def published_time(release):
 
 
 def update_latest(repository, release, commit, source_ref):
+    # The optional amd64 host package must not replace Runtime as Latest.
+    if release['tag_name'].startswith('sentry-v'): return
     candidate = stable_version(release['tag_name'])
     if source_ref != 'main' or candidate is None: return
     require(release['draft'] is False and release['prerelease'] is False, 'Latest requires a published Stable release')
@@ -247,6 +253,8 @@ def ensure_runtime_module_tag(repository, tag, commit):
 
 def publish(repository, tag, arch, commit, bundle, source_ref):
     unit = unit_for(repository,tag)
+    if unit == 'sentry':
+        require(arch == 'x86_64' and source_ref == 'main', 'Sentry requires x86_64 on main')
     module_tag = runtime_module_tag(repository, tag)
     if module_tag:
         require(arch == 'all', 'Stable Runtime module publication requires both architectures')

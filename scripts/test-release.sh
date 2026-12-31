@@ -21,6 +21,12 @@ fail() {
 # shellcheck source=scripts/release-materials.sh
 source "$ROOT/scripts/release-materials.sh"
 
+[[ "$(bash "$ROOT/scripts/release.sh" archive-name sentry sentry-v1.2.3 amd64)" = gvisor-sentry-x86_64-v1.2.3.tar.gz ]]
+if bash "$ROOT/scripts/release.sh" archive-name sentry sentry-v1.2.3 aarch64 >/dev/null 2>&1 ||
+   bash "$ROOT/scripts/release.sh" archive-name sentry sentry-v1.2.3-preview.20270101 x86_64 >/dev/null 2>&1; then
+  fail 'accepted unsupported Sentry architecture or Preview'
+fi
+
 bash "$ROOT/scripts/test-release-materials.sh"
 bash "$ROOT/scripts/test-release-go-notices.sh"
 PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/scripts/test-selected-go-materials.py"
@@ -182,7 +188,7 @@ if grep -Fq 'create-github-app-token' "$WORKFLOW"; then
 fi
 grep -Fq "repos/kuasar-sandbox/\$repository/releases/tags/\$version" "$WORKFLOW" \
   || fail "runtime release workflow does not verify dependency releases"
-for workflow in release-runtime.yml release-vmlinux.yml delete-preview.yml; do
+for workflow in release-runtime.yml release-vmlinux.yml release-sentry.yml delete-preview.yml; do
   [ "$(grep -Fc 'group: component-mutation-${{ github.repository }}-${{ inputs.version }}' \
     "$ROOT/.github/workflows/$workflow")" -eq 1 ] \
     || fail "$workflow does not hold exactly one full-workflow mutation lock"

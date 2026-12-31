@@ -161,6 +161,23 @@ def check(platform):
             assert "publish-release.sh assemble" in publish["Assemble the two validated architecture archives"]["run"]
             for arch in ("x86_64", "aarch64"):
                 assert f"Download validated {arch} bundle" in publish
+    sentry = yaml.safe_load((ROOT / ".github/workflows/release-sentry.yml").read_text())
+    assert sentry['on']['workflow_dispatch']['inputs']['publish']['default'] is False
+    assert sentry['permissions'] == {'contents': 'read'}
+    assert sentry['env']['GOWORK'] == 'off'
+    assert sentry['jobs']['publish']['needs'] == 'build'
+    assert sentry['jobs']['publish']['permissions'] == {'contents': 'write'}
+    assert 'inputs.publish' in sentry['jobs']['publish']['if']
+    for name, job in sentry['jobs'].items():
+        assert "github.ref == 'refs/heads/main'" in job['if']
+        assert job['runs-on'] == 'ubuntu-24.04'
+        for step in job['steps']:
+            if 'actions/checkout@' in step.get('uses', ''):
+                assert step['with']['persist-credentials'] is False
+            if 'run' in step:
+                subprocess.run(["bash", "-n"], input=step["run"], text=True, check=True)
+            if name == 'build':
+                assert not step.get('env')
     pr = yaml.safe_load((ROOT / ".github/workflows/integration-tests.yml").read_text())
     assert pr["jobs"]["ci"]["uses"] == "kuasar-sandbox/kuasar-sandbox/.github/workflows/ci-entry.yml@main"
     check_preview_cleanup(workflows['delete-preview.yml']['delete'])
