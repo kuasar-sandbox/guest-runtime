@@ -129,6 +129,11 @@ FUSE_FS=y                       沙箱经 s3fs 挂载 S3(用户态 FUSE;/dev/fus
                                 工具在沙箱镜像内,内核只提供能力
 ```
 
+两个架构都在 Guest 内启用 System V 共享内存、信号量和消息队列。构建脚本在
+`olddefconfig` 后检查 `CONFIG_SYSVIPC=y` 和 `CONFIG_SYSVIPC_SYSCTL=y`。
+嵌套 IPC 命名空间保持关闭。即使动态共享内存使用 POSIX 对象，PostgreSQL 初始化时
+仍会调用 `shmget`。POSIX 共享内存对象还需要 Guest 运行时提供可写的 `/dev/shm`。
+
 Runtime 的 pmem 启动根与应用根盘/数据盘不同。后者的 single/overlay 设备顺序及
 挂载组装由 [Guest 根与磁盘契约](https://github.com/kuasar-sandbox/sandboxer/blob/main/docs/guest-abi_zh.md#base-and-root)定义。
 

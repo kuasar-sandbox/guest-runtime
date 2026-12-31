@@ -125,6 +125,12 @@ FUSE_FS=y                       FUSE for s3fs and similar guest clients; devtmpf
                                 the kernel supplies the capability, not those tools.
 ```
 
+Both architectures enable System V shared memory, semaphores and message queues
+in the guest. The build checks `CONFIG_SYSVIPC=y` and `CONFIG_SYSVIPC_SYSCTL=y`
+after `olddefconfig`. Nested IPC namespaces remain disabled. PostgreSQL uses
+`shmget` during initialization even when dynamic shared memory uses POSIX
+objects. Those objects also need a writable `/dev/shm` from the guest runtime.
+
 The runtime's pmem boot root is distinct from application root/data disks.
 Their single/overlay device order and mount assembly are defined by the
 [Guest root and disk contract](https://github.com/kuasar-sandbox/sandboxer/blob/main/docs/guest-abi.md#base-and-root).
