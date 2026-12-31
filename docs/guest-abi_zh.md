@@ -259,6 +259,9 @@ FileSpec 还支持 read_only，省略时 bind 可写。Tmpfs 注入避免直接�
   - tty 模式:fd 0/1/2 是同一个伪终端的从端,`isatty()`=true,有控制终端与 job
     control,窗口变化收 SIGWINCH;stdout 与 stderr 在该终端上合并
   - pipe 模式:fd 0/1/2 是普通管道(`isatty()`=false);未声明 stdin 时 fd 0 = /dev/null
+  - 对主进程（含重启）和原生 exec，init 在切换身份前将本次会话新建的管道或
+    PTY 从端交给目标 UID，使用户可以通过路径重新打开标准流。保留原有属组和
+    权限位，继承的日志、共享设备和 /dev/null 的属性保持不变。
   - **不**是 `/dev/console` / `/dev/hvc0`——应用输出不混入内核 dmesg,反之亦然
 - **vsock**：CID=3 + port 5000 属于平台保留约定；这不阻止 privileged guest 创建 AF_VSOCK socket，不能作为安全边界
 - **Balloon**：平台管理，不要求应用实现控制协议，但内存可用量、reclaim 和时间影响仍可观测。当前平台设备模型不启用 virtio-mem 热插拔，见 [VMM 限制](https://github.com/kuasar-sandbox/sandboxer/blob/main/docs/vmm_zh.md#limitations)。

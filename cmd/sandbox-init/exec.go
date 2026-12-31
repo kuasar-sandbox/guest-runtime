@@ -473,7 +473,10 @@ func forkExecChild(spec *proto.ExecSpec, cs childStdio, appPid int, reg *execReg
 	if userArg == "" {
 		userArg = "-"
 	}
-	args := append([]string{self, "exec-join", strconv.Itoa(appPid), ttyArg, userArg, spec.Cwd, spec.Argv[0]}, spec.Argv[1:]...)
+	// Only the joined child can resolve a name in the primary's mount
+	// namespace. Carry the fd mask separately from the operator's user spec.
+	args := append([]string{self, "exec-join", strconv.Itoa(appPid), ttyArg,
+		strconv.Itoa(int(cs.dedicated)), userArg, spec.Cwd}, spec.Argv...)
 
 	parentSync, childSync, err := newChildSyncPair()
 	if err != nil {
@@ -528,7 +531,7 @@ func forkExecChild(spec *proto.ExecSpec, cs childStdio, appPid int, reg *execReg
 // mount namespace before final exec. Once the inner child reports that join is
 // ready, this helper joins the same mount namespace on its locked thread and
 // only then releases the child's final exec; it remains the status proxy.
-func runExecJoin(appPidStr, ttyStr, userSpec, cwd, argv0 string, args []string) {
+func runExecJoin(appPidStr, ttyStr, dedicated, userSpec, cwd, argv0 string, args []string) {
 	sync, err := childSyncFromFD(childSyncFD)
 	if err != nil {
 		die("exec-join: sync: %v", err)
@@ -598,7 +601,7 @@ func runExecJoin(appPidStr, ttyStr, userSpec, cwd, argv0 string, args []string) 
 		sync.fail(errors.New("wrap primary mount namespace fd"))
 	}
 	self := "/proc/self/exe"
-	gargv := append([]string{self, "exec-child-joined", userSpec, cwd, argv0}, args...)
+	gargv := append([]string{self, "exec-child-joined", dedicated, userSpec, cwd, argv0}, args...)
 	cmd := exec.Cmd{
 		Path:        self,
 		Args:        gargv,
