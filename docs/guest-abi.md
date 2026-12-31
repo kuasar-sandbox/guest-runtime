@@ -339,6 +339,14 @@ host's launch_ack wait ([Failure semantics](#failures)).
   before app startup and are unwritable if read_only is set.
 - **Identity:** launch.user, default root; non-root execution has already
   applied setgroups/setgid/setuid.
+- **Open files.** On a native KVM direct boot, the inner executor raises the
+  inherited hard `RLIMIT_NOFILE` toward `min(1048576, fs.nr_open)`. When it
+  raises the ceiling, ordinary commands start with a soft limit of 1024
+  (capped by the hard limit). An existing higher hard limit is preserved.
+  Applications can adjust their own limits and pass them to descendants.
+  Init commands, plugins, the primary and independent native exec sessions
+  inherit from the executor. Systemd and Sentry retain their own policies.
+  Memory restore preserves captured process limits.
 - **Stdio:** in tty mode fd 0/1/2 share one PTY slave, isatty=true, with controlling
   terminal, job control and SIGWINCH; stdout/stderr are merged. Pipe mode uses
   the declared pipes, isatty=false, with /dev/null for absent stdin.

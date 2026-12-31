@@ -255,6 +255,11 @@ FileSpec 还支持 read_only，省略时 bind 可写。Tmpfs 注入避免直接�
 - **声明的挂载与注入文件**:`mounts` 的 tmpfs / empty 卷已就位(empty 卷遮蔽镜像该路径
   原内容);`files` 注入的文件已 bind 到目标路径(只读卷不可写);均在应用启动前完成
 - **运行身份**:由 `launch.user` 决定(默认 root);非 root 时已 setgroups/setgid/setuid
+- **打开文件数量。** KVM direct 冷启动时，内层执行器将继承的 `RLIMIT_NOFILE`
+  硬限向 `min(1048576, fs.nr_open)` 提高，保留已有的更高硬限。提高硬限时，
+  普通命令的初始软限为 1024，最高为硬限。应用可以调整自己的限制并传给后代。
+  Init 命令、插件、主进程和独立的原生 exec 会话都从执行器继承限制。
+  systemd 和 Sentry 沿用各自策略。带内存恢复时保留已捕获的进程限制。
 - **stdin/stdout/stderr**:
   - tty 模式:fd 0/1/2 是同一个伪终端的从端,`isatty()`=true,有控制终端与 job
     control,窗口变化收 SIGWINCH;stdout 与 stderr 在该终端上合并
