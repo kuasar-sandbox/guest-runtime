@@ -11,7 +11,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent
 COMMON = ['CONFIG_ZONE_DEVICE=y', 'CONFIG_FS_DAX=y',
-          'CONFIG_VIRTIO_PMEM=y', 'CONFIG_BLK_DEV_PMEM=y', 'CONFIG_AUTOFS_FS=y', 'CONFIG_CGROUP_BPF=y']
+          'CONFIG_VIRTIO_PMEM=y', 'CONFIG_BLK_DEV_PMEM=y', 'CONFIG_AUTOFS_FS=y',
+          'CONFIG_CGROUP_BPF=y', 'CONFIG_SYSVIPC=y', 'CONFIG_SYSVIPC_SYSCTL=y']
 ARM = ['CONFIG_ARM64_PMEM=y', 'CONFIG_ARCH_HAS_PMEM_API=y',
        'CONFIG_ARCH_HAS_UACCESS_FLUSHCACHE=y']
 X86 = ['CONFIG_SMP=y', 'CONFIG_NR_CPUS=4', 'CONFIG_X86_X2APIC=y']
@@ -181,6 +182,10 @@ elif args[-1] in ('Image', 'vmlinux'):
                                     env=env, capture_output=True, text=True, timeout=15)
             return result, (output / 'compiled').exists(), (binary / 'vmlinux').exists()
 
+    def test_common_fragment_explicitly_selects_sysvipc(self):
+        self.assertIn('CONFIG_SYSVIPC=y',
+                      (ROOT / 'vmlinux/sandbox-common.config').read_text().splitlines())
+
     def test_arm_fragment_explicitly_selects_pmem(self):
         self.assertIn('CONFIG_ARM64_PMEM=y',
                       (ROOT / 'vmlinux/sandbox-arm64.config').read_text().splitlines())
@@ -208,15 +213,16 @@ elif args[-1] in ('Image', 'vmlinux'):
                 self.assertIn('KUASAR_BUILD_JOBS must be a positive integer', result.stderr)
                 self.assertFalse(compiled or copied)
 
-    def test_missing_arm_dependency_fails_before_compilation(self):
-        for missing in COMMON + ARM:
-            with self.subTest(missing=missing):
-                result, compiled, copied = self.run_build(
-                    'arm64', [item for item in COMMON + ARM if item != missing])
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('missing ' + missing, result.stderr)
-                self.assertFalse(compiled)
-                self.assertFalse(copied)
+    def test_missing_dependency_fails_before_compilation(self):
+        for arch, selected in (('arm64', COMMON + ARM), ('x86_64', COMMON + X86)):
+            for missing in selected:
+                with self.subTest(arch=arch, missing=missing):
+                    result, compiled, copied = self.run_build(
+                        arch, [item for item in selected if item != missing])
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('missing ' + missing, result.stderr)
+                    self.assertFalse(compiled)
+                    self.assertFalse(copied)
 
     def test_arm_fragment_change_invalidates_existing_kernel_target(self):
         with tempfile.TemporaryDirectory(prefix='kernel-inputs-') as directory:
