@@ -92,14 +92,14 @@ func main() {
 	// Joined exec command (sandbox-ctl exec): forked into the app PID namespace
 	// by exec-join, then joins the app mount namespace itself before resolving
 	// its credential and final executable.
-	if len(os.Args) >= 5 && os.Args[1] == "exec-child-joined" {
-		runJoinedExecChild(os.Args[2], os.Args[3], os.Args[4], os.Args[5:])
+	if len(os.Args) >= 6 && os.Args[1] == "exec-child-joined" {
+		runJoinedExecChild(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6:])
 		return
 	}
 	// nsenter helper for sandbox-ctl exec.
-	// argv: [self, "exec-join", appPid, tty(0|1), user|-, cwd, argv0, args...]
-	if len(os.Args) >= 7 && os.Args[1] == "exec-join" {
-		runExecJoin(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6], os.Args[7:])
+	// argv: [self, "exec-join", appPid, tty(0|1), dedicated, user|-, cwd, argv0, args...]
+	if len(os.Args) >= 8 && os.Args[1] == "exec-join" {
+		runExecJoin(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6], os.Args[7], os.Args[8:])
 		return
 	}
 	if len(os.Args) == 4 && os.Args[1] == "inner" {
@@ -661,6 +661,10 @@ func phase2ForkApp(spec *proto.LaunchSpec, cs childStdio, onSpawn func(int) erro
 		if err != nil {
 			closeChildStdio(cs)
 			return 0, 0, fmt.Errorf("resolve user %q: %w", spec.User, err)
+		}
+		if err := cs.chownDedicated(c.uid); err != nil {
+			closeChildStdio(cs)
+			return 0, 0, err
 		}
 		credStr = c.encode()
 	}

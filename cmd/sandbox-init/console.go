@@ -31,6 +31,27 @@ import (
 type childStdio struct {
 	stdin, stdout, stderr *os.File
 	tty                   bool
+	// One bit per child fd created exclusively for this session. Leave
+	// /dev/null and inherited files unmarked. A PTY needs only one bit.
+	dedicated uint8
+}
+
+// Reopening a pipe or PTY via /proc/self/fd checks ownership even when the
+// application already inherited an open descriptor. Preserve the group and
+// access mode established by the pipe or devpts.
+func (cs childStdio) chownDedicated(uid uint32) error {
+	if uid == 0 {
+		return nil
+	}
+	for fd, f := range [...]*os.File{cs.stdin, cs.stdout, cs.stderr} {
+		if cs.dedicated&(1<<fd) == 0 {
+			continue
+		}
+		if err := f.Chown(int(uid), -1); err != nil {
+			return fmt.Errorf("set owner of stdio fd %d to uid %d: %w", fd, uid, err)
+		}
+	}
+	return nil
 }
 
 // appRole identifies which app stdio fd a pump operates on.
@@ -369,7 +390,7 @@ func makeAppFds(spec proto.StdioSpec) (childStdio, appEnds, error) {
 		if spec.Winsize != nil {
 			_ = setWinsize(master, spec.Winsize.Cols, spec.Winsize.Rows)
 		}
-		return childStdio{stdin: slave, stdout: slave, stderr: slave, tty: true},
+		return childStdio{stdin: slave, stdout: slave, stderr: slave, tty: true, dedicated: 1 << 0},
 			appEnds{ptyMaster: master}, nil
 	}
 
@@ -382,6 +403,7 @@ func makeAppFds(spec proto.StdioSpec) (childStdio, appEnds, error) {
 			return childStdio{}, appEnds{}, fmt.Errorf("pipe stdin: %w", err)
 		}
 		cs.stdin, e.stdinW = pr, pw
+		cs.dedicated |= 1 << 0
 	} else {
 		devnull, err := os.OpenFile(os.DevNull, os.O_RDONLY, 0)
 		if err != nil {
@@ -395,6 +417,7 @@ func makeAppFds(spec proto.StdioSpec) (childStdio, appEnds, error) {
 			return childStdio{}, appEnds{}, fmt.Errorf("pipe stdout: %w", err)
 		}
 		cs.stdout, e.stdoutR = pw, pr
+		cs.dedicated |= 1 << 1
 	} else {
 		devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 		if err != nil {
@@ -408,6 +431,7 @@ func makeAppFds(spec proto.StdioSpec) (childStdio, appEnds, error) {
 			return childStdio{}, appEnds{}, fmt.Errorf("pipe stderr: %w", err)
 		}
 		cs.stderr, e.stderrR = pw, pr
+		cs.dedicated |= 1 << 2
 	} else {
 		devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 		if err != nil {

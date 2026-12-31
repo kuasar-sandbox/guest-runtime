@@ -342,6 +342,10 @@ host's launch_ack wait ([Failure semantics](#failures)).
 - **Stdio:** in tty mode fd 0/1/2 share one PTY slave, isatty=true, with controlling
   terminal, job control and SIGWINCH; stdout/stderr are merged. Pipe mode uses
   the declared pipes, isatty=false, with /dev/null for absent stdin.
+  For the primary (including restarts) and native exec, init gives the target
+  UID ownership of the session's new pipes or PTY slave before dropping
+  credentials. The user can reopen these streams by path. Group and mode
+  stay unchanged. Inherited logs, shared devices and /dev/null are untouched.
   These are not /dev/console or /dev/hvc0; primary output and kernel logs remain
   separate.
 - **Vsock:** CID 3 and port 5000 are reserved by platform convention.

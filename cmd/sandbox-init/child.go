@@ -351,13 +351,24 @@ func execFinalApplication(sync *childSync, cred, workdir, appPath string, args [
 	return nil
 }
 
+// The mask is an internal helper argument, one bit for each of fds 0, 1, 2.
+func joinedStdio(dedicated string) (childStdio, error) {
+	mask, err := strconv.ParseUint(dedicated, 10, 3)
+	if err != nil {
+		return childStdio{}, fmt.Errorf("invalid dedicated stdio mask %q: %w", dedicated, err)
+	}
+	return childStdio{
+		stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, dedicated: uint8(mask),
+	}, nil
+}
+
 // runJoinedExecChild is the final native-exec command helper. Its parent has
 // inherited the inner init's cgroup namespace and selected the primary PID
 // namespace for this child. The child joins the primary mount namespace via
 // fd 3, confirms setup over fd 4, and then execs the requested command. This
 // ordering keeps /proc/self/exe usable for the helper fork even when the
 // primary has a private PID namespace whose procfs cannot see the parent.
-func runJoinedExecChild(userSpec, workdir, appPath string, args []string) {
+func runJoinedExecChild(dedicated, userSpec, workdir, appPath string, args []string) {
 	sync, err := childSyncFromFD(childJoinedSyncFD)
 	if err != nil {
 		die("exec-child-joined: sync: %v", err)
@@ -382,11 +393,18 @@ func runJoinedExecChild(userSpec, workdir, appPath string, args []string) {
 	if err := unix.Close(childMountNamespaceFD); err != nil {
 		sync.fail(fmt.Errorf("close mount namespace fd: %w", err))
 	}
+	cs, err := joinedStdio(dedicated)
+	if err != nil {
+		sync.fail(err)
+	}
 	credStr := "-"
 	if userSpec != "" && userSpec != "-" {
 		cred, err := resolveCred(userSpec)
 		if err != nil {
 			sync.fail(fmt.Errorf("resolve user %q: %w", userSpec, err))
+		}
+		if err := cs.chownDedicated(cred.uid); err != nil {
+			sync.fail(err)
 		}
 		credStr = cred.encode()
 	}
