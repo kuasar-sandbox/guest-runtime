@@ -321,8 +321,16 @@ host's launch_ack wait ([Failure semantics](#failures)).
   source, no virtio-net is attached; loopback and vsock control still work.
   Restore network replacement is best-effort ([Management operations](#management-operations)).
 - **/dev:** devtmpfs supplies null/random/urandom and other device nodes;
-  /dev/pts uses devpts.
-- **/run and /run/shm:** automatically mounted tmpfs, without declarations.
+  /dev/pts uses devpts. `/dev/fd` points to `/proc/self/fd`. The `/dev/stdin`,
+  `/dev/stdout`, and `/dev/stderr` links resolve to entries 0, 1, and 2 there.
+  Reopening a descriptor by path still requires access to the target.
+- **Shared memory.** The runtime mounts tmpfs at /run and /run/shm. By default
+  /dev/shm and /run/shm share one tmpfs (1777, nosuid, nodev), including under
+  systemd and Sentry. Objects and capacity are shared. Earlier systemd boots
+  could have separate filesystems. A non-recursive bind leaves existing child
+  mounts at their declared paths. Explicit tmpfs mounts apply afterwards
+  and cover only their own targets. Set the POSIX shared memory size on
+  /dev/shm, for example `{type: tmpfs, target: /dev/shm, options: "size=64m,mode=1777,nosuid,nodev"}`.
 - **/opt/sandbox-runtime, reserved:** read-only bind of the runtime-bundled guest
   payload, hiding image content at that path. Apps may execute tools such as
   /opt/sandbox-runtime/bin/envd but should not store their own files there.
@@ -582,6 +590,7 @@ A. Base runtime:
    - bind/listen AF_VSOCK :5000
    - mount proc/sysfs/devtmpfs on /proc /sys /dev
      Skip /dev EBUSY when CONFIG_DEVTMPFS_MOUNT=y mounted it already.
+   - create the descriptor links on devtmpfs
    - raw netlink RTM_NEWLINK(lo, IFF_UP); failure is fatal
      Kernel supplies 127.0.0.1/8 and ::1/128; no RTM_NEWADDR.
    - start reverse management dispatcher
@@ -623,6 +632,7 @@ F. Basic mounts after switch-root:
      completes /sandbox delegation before any user command (User cgroup namespace and controller topology).
    mount -t devpts devpts /dev/pts -o newinstance,ptmxmode=0666
                                         # needed by tty-mode openpty
+   restore /run and /run/shm if hidden, then bind /run/shm on /dev/shm
 ```
 
 All operations use syscall interfaces such as

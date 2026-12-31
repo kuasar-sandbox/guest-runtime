@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -278,6 +279,31 @@ func phaseBaseRuntime() error {
 	}
 
 	singleDiskRoot = singleDiskFromCmdline() // /proc is mounted now
+	return ensureFDLinks("/dev")
+}
+
+// Native devtmpfs has no userspace device manager. Sentry supplies its own links.
+func ensureFDLinks(dev string) error {
+	for _, link := range []struct{ name, target string }{
+		{"fd", "/proc/self/fd"},
+		{"stdin", "/proc/self/fd/0"},
+		{"stdout", "/proc/self/fd/1"},
+		{"stderr", "/proc/self/fd/2"},
+	} {
+		path := filepath.Join(dev, link.name)
+		if err := os.Symlink(link.target, path); err != nil {
+			if !errors.Is(err, os.ErrExist) {
+				return err
+			}
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			if target != link.target {
+				return fmt.Errorf("%s links to %q, want %q", path, target, link.target)
+			}
+		}
+	}
 	return nil
 }
 
@@ -387,7 +413,10 @@ func phaseWorkloadRoot(spec *proto.LaunchSpec) error {
 	if err := guestSlots.protectDevices(); err != nil {
 		return err
 	}
-	return ensureRunDirs("/", runMount, shmMount)
+	if err := ensureRunDirs("/", runMount, shmMount); err != nil {
+		return err
+	}
+	return bindRunShm("/")
 }
 
 // phase1bSwitchRoot MS_MOVEs /proc /sys /dev (and any volume binds already
@@ -472,6 +501,20 @@ func mountRunShm(run string) error {
 	}
 	if err := unix.Mount("tmpfs", shm, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "mode=1777"); err != nil {
 		return fmt.Errorf("mount tmpfs /run/shm: %w", err)
+	}
+	return nil
+}
+
+// Share the visible tmpfs, without cloning any volume mounts below it.
+// Later explicit tmpfs mounts can cover either name independently.
+func bindRunShm(root string) error {
+	source := filepath.Join(root, "run/shm")
+	target := filepath.Join(root, "dev/shm")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		return err
+	}
+	if err := unix.Mount(source, target, "", unix.MS_BIND, ""); err != nil {
+		return fmt.Errorf("bind %s on %s: %w", source, target, err)
 	}
 	return nil
 }

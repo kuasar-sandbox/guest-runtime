@@ -12,6 +12,47 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestFDLinks(t *testing.T) {
+	dev := t.TempDir()
+	for range 2 {
+		if err := ensureFDLinks(dev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, want := range map[string]string{
+		"fd": "/proc/self/fd", "stdin": "/proc/self/fd/0",
+		"stdout": "/proc/self/fd/1", "stderr": "/proc/self/fd/2",
+	} {
+		if got, err := os.Readlink(filepath.Join(dev, name)); err != nil || got != want {
+			t.Fatalf("%s: got %q, %v, want %q", name, got, err, want)
+		}
+	}
+}
+
+func TestFDLinksRejectConflicts(t *testing.T) {
+	for _, symlink := range []bool{true, false} {
+		dev := t.TempDir()
+		path := filepath.Join(dev, "stdout")
+		if symlink {
+			if err := os.Symlink("/proc/self/fd/2", path); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ensureFDLinks(dev); err == nil {
+			t.Fatalf("accepted conflicting path %s", path)
+		}
+		if after, err := os.Lstat(path); err != nil || !os.SameFile(before, after) {
+			t.Fatalf("replaced conflicting path %s", path)
+		}
+	}
+}
+
 func TestVolumeBindsUnderRun(t *testing.T) {
 	const child = "SANDBOX_INIT_TEST_RUN_MOUNTS"
 	if os.Getenv(child) != "1" {
@@ -65,6 +106,35 @@ func TestVolumeBindsUnderRun(t *testing.T) {
 		}
 		if data, err := os.ReadFile(filepath.Join(dir, "service/marker")); err != nil || string(data) != "volume" {
 			t.Fatalf("volume under %s: %q, %v", dir, data, err)
+		}
+	}
+
+	if err := bindRunShm(root); err != nil {
+		t.Fatal(err)
+	}
+	devShm := filepath.Join(root, "dev/shm")
+	defer unix.Unmount(devShm, unix.MNT_DETACH)
+	if info, err := os.Stat(devShm); err != nil || !os.SameFile(shmMount, info) {
+		t.Fatalf("expected the original shm tmpfs at %s: %v", devShm, err)
+	}
+	if _, err := os.Stat(filepath.Join(devShm, "service/marker")); !os.IsNotExist(err) {
+		t.Fatalf("volume bind leaked into %s: %v", devShm, err)
+	}
+	if err := os.WriteFile(filepath.Join(devShm, "object"), []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(run, "shm/object")); err != nil || string(data) != "data" {
+		t.Fatalf("shared object: %q, %v", data, err)
+	}
+	for _, dir := range []string{filepath.Join(run, "shm"), devShm} {
+		if err := applyFsMounts([]proto.MountSpec{{Type: "tmpfs", Target: dir}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "object")); !os.IsNotExist(err) {
+			t.Fatalf("explicit tmpfs did not cover %s: %v", dir, err)
+		}
+		if err := unix.Unmount(dir, 0); err != nil {
+			t.Fatal(err)
 		}
 	}
 

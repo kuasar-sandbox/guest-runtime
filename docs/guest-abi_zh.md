@@ -241,7 +241,14 @@ FileSpec 还支持 read_only，省略时 bind 可写。Tmpfs 注入避免直接�
 - **网络**:配置网络源时为 eth0(virtio-net,host TAP 后端),IP 由 sandbox-init 配好;
   无网络源时不挂 virtio-net,仅保留 `lo`,vsock 控制面仍可用
 - **/dev**:`devtmpfs`(/dev/null、/dev/random、/dev/urandom 等);`/dev/pts`(devpts)
-- **/run**、**/run/shm**:runtime 自动挂载的 tmpfs(无需声明)
+  `/dev/fd` 指向 `/proc/self/fd`，`/dev/stdin`、`/dev/stdout`、`/dev/stderr`
+  分别指向其中的 0、1、2。通过路径重新打开文件描述符仍需有权访问目标。
+- **共享内存。** Runtime 在 /run 和 /run/shm 自动挂载 tmpfs。默认情况下
+  /dev/shm 与 /run/shm 共用一个 tmpfs（1777、nosuid、nodev），共享对象和
+  容量。systemd 和 Sentry 也使用这一默认值。此前 systemd 可能为两个路径
+  分别挂载文件系统。非递归绑定保留已有子挂载的声明位置。显式 tmpfs 挂载
+  随后生效，只覆盖指定目标。需要设置 POSIX 共享内存容量时请指定 /dev/shm，
+  例如 `{type: tmpfs, target: /dev/shm, options: "size=64m,mode=1777,nosuid,nodev"}`。
 - **/opt/sandbox-runtime**(平台保留):随 runtime 镜像出厂的 Guest 侧发布件根,经 bind 以
   **只读**出现在该路径(遮蔽 app 镜像在此的内容);应用可执行其中的工具(如
   `/opt/sandbox-runtime/bin/envd`),但不应把自己的文件放到此路径下
@@ -429,6 +436,7 @@ A. 基础 Runtime:
    - bind/listen AF_VSOCK :5000
    - 在 /proc /sys /dev 挂载 proc/sysfs/devtmpfs
      CONFIG_DEVTMPFS_MOUNT=y 已挂 /dev 时跳过 EBUSY。
+   - 在 devtmpfs 上创建文件描述符链接
    - raw netlink RTM_NEWLINK(lo, IFF_UP)，失败即终止
      内核提供 127.0.0.1/8 和 ::1/128，不发 RTM_NEWADDR。
    - 启动反向管理分发器
@@ -465,6 +473,7 @@ F. switch-root 之后的基础挂载:
    Direct 的 launch.cgroup_control=true 时另 mkdir /sys/fs/cgroup/sandbox/init,严格启用 Guest 根 controllers;
    内层 bootstrap 在用户命令之前完成 /sandbox 下放(用户 cgroup namespace 与 controller 拓扑)
    mount -t devpts devpts /dev/pts (newinstance,ptmxmode=0666)        ← tty 模式 openpty 需要
+   恢复被遮盖的 /run 和 /run/shm，再将 /run/shm 绑定至 /dev/shm
 ```
 
 全部通过 `golang.org/x/sys/unix.Mount` / `unix.Chroot` 等 syscall 完成,
