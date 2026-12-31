@@ -102,6 +102,12 @@ func main() {
 		runExecJoin(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6], os.Args[7], os.Args[8:])
 		return
 	}
+	if len(os.Args) == 4 && os.Args[1] == "inner-kvm" {
+		os.Args[1] = "inner"
+		if err := prepareDirectNOFILE(); err != nil {
+			die("direct NOFILE: %v", err)
+		}
+	}
 	if len(os.Args) == 4 && os.Args[1] == "inner" {
 		runInner(os.Args[2] == "1", os.Args[3] == "1")
 		return

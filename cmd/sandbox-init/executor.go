@@ -92,8 +92,12 @@ func startExecutor(spec *proto.LaunchSpec) (*executorClient, *exec.Cmd, error) {
 	if len(guestSlots.disks) != 0 {
 		groups = "1"
 	}
+	mode := "inner"
+	if sentry == nil {
+		mode = "inner-kvm"
+	}
 	cmd := &exec.Cmd{
-		Path: "/proc/self/exe", Args: []string{"sandbox-init", "inner", control, groups},
+		Path: "/proc/self/exe", Args: []string{"sandbox-init", mode, control, groups},
 		Env: os.Environ(), Dir: "/", Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 		SysProcAttr: attr, ExtraFiles: []*os.File{childLink, childSync},
 	}
