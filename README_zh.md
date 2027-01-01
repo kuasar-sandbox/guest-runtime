@@ -20,9 +20,9 @@
 - 构建 OCI/directory 到 EROFS 的 image builder `flatten-ctl`;
 - 组装 `sandbox-runtime.bundle`,其中包括本仓构建的 `sandbox-init` 和本仓维护的 guest payload;
 - 验证生成的 guest/Runtime 文件系统结构;
-- 发布并记录两种独立版本的发行单元:Runtime 和 VMLinux。
+- 独立发布 Runtime、VMLinux 和可选的 [Sentry 宿主包](sentry/README_zh.md)。
 
-本仓只对应一个组件,但发布两条发行单元版本线。
+Sentry 用于 Linux/amd64 上的 gVisor 执行器。三个可执行文件与 sandbox-ctl 一同安装在宿主，留在 Runtime Bundle 之外。
 
 ## 仓库布局
 
@@ -67,7 +67,7 @@ cgroup 下放以及捕获和恢复中的排空、冻结、解冻顺序。
 
 ## 发行选择
 
-同一仓库的 Runtime 与 VMLinux 是独立版本的发行单元。采用经验证聚合版选定的精确 Tag，并使用所声明架构的包。[使用 guest-runtime](docs/using-guest-runtime_zh.md)说明选择与验证，[构建](docs/build_zh.md)说明选定源码复现。共享发行线、Preview、清理与 Latest 规则由[项目发行契约](https://github.com/kuasar-sandbox/kuasar-sandbox/blob/main/docs/release_zh.md)统一定义。
+本仓的 Runtime、VMLinux 和 Sentry 独立管理版本。采用经验证聚合版选定的精确 Tag，并使用所声明架构的包。[使用 guest-runtime](docs/using-guest-runtime_zh.md)说明选择与验证，[构建](docs/build_zh.md)说明选定源码复现。共享发行线、Preview、清理与 Latest 规则由[项目发行契约](https://github.com/kuasar-sandbox/kuasar-sandbox/blob/main/docs/release_zh.md)统一定义。
 
 ## 贡献与安全
 

@@ -23,9 +23,9 @@ The repository owns the guest environment and its build inputs, provenance, and 
 - build `flatten-ctl`, the OCI/directory-to-EROFS image builder;
 - assemble `sandbox-runtime.bundle`, including the locally built `sandbox-init` and the guest payloads maintained here;
 - validate the produced guest/runtime filesystem structure;
-- publish and document two independently versioned release units: Runtime and VMLinux.
+- publish Runtime, VMLinux and the optional [Sentry host package](sentry/README.md) independently.
 
-The repository is one component repository even though it publishes two release-unit version lines.
+Sentry supplies the Linux/amd64 gVisor executor. Its three executables live on the host alongside sandbox-ctl and stay outside the Runtime Bundle.
 
 ## Repository layout
 
@@ -74,7 +74,7 @@ The [shared image-preparation implementation](https://github.com/kuasar-sandbox/
 
 ## Release selection
 
-Runtime and VMLinux are independently versioned release units from this one repository. Use the exact tags selected by a validated aggregate release, with each package built for its declared architecture. [Using guest-runtime](docs/using-guest-runtime.md) explains selection and verification; [Build](docs/build.md) explains selected-source reproduction. Shared release-line, Preview, cleanup and Latest rules are defined once in the [project release contract](https://github.com/kuasar-sandbox/kuasar-sandbox/blob/main/docs/release.md).
+Runtime, VMLinux and Sentry have independent version lines in this repository. Use the exact tags selected by a validated aggregate release, with each package built for its declared architecture. [Using guest-runtime](docs/using-guest-runtime.md) explains selection and verification; [Build](docs/build.md) explains selected-source reproduction. Shared release-line, Preview, cleanup and Latest rules are defined once in the [project release contract](https://github.com/kuasar-sandbox/kuasar-sandbox/blob/main/docs/release.md).
 
 ## Contributing and security
 

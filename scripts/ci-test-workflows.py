@@ -161,6 +161,37 @@ def check(platform):
             assert "publish-release.sh assemble" in publish["Assemble the two validated architecture archives"]["run"]
             for arch in ("x86_64", "aarch64"):
                 assert f"Download validated {arch} bundle" in publish
+    sentry = yaml.safe_load((ROOT / ".github/workflows/release-sentry.yml").read_text())
+    assert sentry['on']['workflow_dispatch']['inputs']['publish']['default'] is False
+    assert sentry['permissions'] == {'contents': 'read'}
+    assert sentry['env']['GOWORK'] == 'off'
+    assert sentry['jobs']['publish']['needs'] == 'build'
+    assert sentry['jobs']['publish']['permissions'] == {'contents': 'write'}
+    assert 'inputs.publish' in sentry['jobs']['publish']['if']
+    build, publish = sentry['jobs']['build'], sentry['jobs']['publish']
+    bundle, = (s for s in build['steps'] if s.get('id') == 'bundle')
+    upload, = (s for s in build['steps'] if 'actions/upload-artifact@' in s.get('uses', ''))
+    download, = (s for s in publish['steps'] if 'actions/download-artifact@' in s.get('uses', ''))
+    assert build['steps'].index(bundle) < build['steps'].index(upload)
+    assert build['outputs']['artifact_name'] == upload['with']['name'] == '${{ steps.bundle.outputs.name }}'
+    assert download['with']['name'] == '${{ needs.build.outputs.artifact_name }}'
+    with tempfile.TemporaryDirectory() as tmp:
+        output = Path(tmp) / 'output'
+        for attempt in ('1', '2'):
+            env = dict(os.environ, GITHUB_OUTPUT=str(output), GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT=attempt)
+            subprocess.run(['bash', '-eo', 'pipefail', '-c', bundle['run']], env=env, check=True)
+        assert output.read_text().splitlines() == ['name=sentry-123-1', 'name=sentry-123-2']
+    print("Sentry publish: reuse the successful build's artifact on publish-only retries PASS")
+    for name, job in sentry['jobs'].items():
+        assert "github.ref == 'refs/heads/main'" in job['if']
+        assert job['runs-on'] == 'ubuntu-24.04'
+        for step in job['steps']:
+            if 'actions/checkout@' in step.get('uses', ''):
+                assert step['with']['persist-credentials'] is False
+            if 'run' in step:
+                subprocess.run(["bash", "-n"], input=step["run"], text=True, check=True)
+            if name == 'build':
+                assert not step.get('env')
     pr = yaml.safe_load((ROOT / ".github/workflows/integration-tests.yml").read_text())
     assert pr["jobs"]["ci"]["uses"] == "kuasar-sandbox/kuasar-sandbox/.github/workflows/ci-entry.yml@main"
     check_preview_cleanup(workflows['delete-preview.yml']['delete'])

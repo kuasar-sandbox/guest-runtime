@@ -18,12 +18,15 @@ fail() {
 }
 
 validate_kind() {
-  case "$1" in runtime|vmlinux) ;; *) fail "release kind must be runtime or vmlinux" ;; esac
+  case "$1" in runtime|vmlinux|sentry) ;; *) fail "release kind must be runtime, vmlinux or sentry" ;; esac
 }
 
 validate_version() {
   local kind="$1" version="$2"
   validate_kind "$kind"
+  if [ "$kind" = sentry ] && [[ "$version" == *-preview.* ]]; then
+    fail 'Sentry is released independently as sentry-vX.Y.Z'
+  fi
   [[ "$version" =~ ^${kind}-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-preview\.[0-9]{8}(\.[1-9][0-9]*)?)?$ ]] \
     || fail "$kind version must match $kind-vX.Y.Z or $kind-vX.Y.Z-preview.YYYYMMDD[.N]"
 }
@@ -42,6 +45,10 @@ archive_name() {
   arch="$(normalize_arch "$3")"
   payload="${version#${kind}-}"
   case "$kind" in
+    sentry)
+      [ "$arch" = x86_64 ] || fail 'Sentry only supports x86_64'
+      printf 'gvisor-sentry-%s-%s.tar.gz\n' "$arch" "$payload"
+      ;;
     runtime) printf 'sandbox-runtime-%s-%s.tar.gz\n' "$arch" "$payload" ;;
     vmlinux) printf 'vmlinux-%s-%s.tar.gz\n' "$arch" "$payload" ;;
   esac
@@ -171,12 +178,15 @@ validate_archive_paths() {
       if (path ~ /(^|\/)\.\.?($|\/)|\/\// || path !~ /^[A-Za-z0-9._+@:\/~=-]*$/ || seen[path]++) exit 1
       material=(path ~ ("^share/licenses/" unit "/"))
       if (directory) {
+        if (unit == "sentry" && path == "bin/gvisor-bin") next
         if (path == "" || path == "bin" || path == "share" ||
             path == "share/licenses" ||
             path == "share/licenses/" unit || material) next
         exit 1
       }
       if (material) next
+      if (unit == "sentry" && (path == "share/sentry.json" ||
+          path ~ /^bin\/gvisor-bin\/(gvisor_sentry|gvisor-sentry-prewarmer|gvisor-proc-umounter)$/)) next
       if (unit == "runtime" && path ~ /^bin\/(sandbox-runtime[.]bundle|sandbox-init|flatten-ctl)$/) next
       if (unit == "vmlinux" && (path == "bin/vmlinux" || path == "bin/vmlinux.sha256")) next
       exit 1
@@ -188,7 +198,7 @@ validate_archive_paths() {
     $1 !~ /^-/ { exit 1 }
     {
       path=$6; sub(/^\.\//, "", path)
-      expected=(path ~ /^bin\/(sandbox-init|flatten-ctl)$/ ? "-rwxr-xr-x" : "-rw-r--r--")
+      expected=(path ~ /^bin\/(sandbox-init|flatten-ctl|gvisor-bin\/.+)$/ ? "-rwxr-xr-x" : "-rw-r--r--")
       if ($1 != expected) exit 1
     }
   ' || fail "$archive contains an unsafe type, mode or ownership"
@@ -260,7 +270,7 @@ validate_runtime_payloads() {
 }
 
 validate_bundle() {
-  [ "$#" -eq 4 ] || fail "usage: release.sh validate <runtime|vmlinux> <version> <arch> <bundle-dir>"
+  [ "$#" -eq 4 ] || fail "usage: release.sh validate <runtime|vmlinux|sentry> <version> <arch> <bundle-dir>"
   local kind="$1" version="$2" arch archive bundle="$4"
   arch="$(normalize_arch "$3")"
   archive="$(archive_name "$kind" "$version" "$arch")"
@@ -283,6 +293,10 @@ validate_bundle() {
   tar -xzf "$bundle/assets/$archive" -C "$extract"
   release_materials_validate "$extract" "$kind"
   case "$kind" in
+    sentry)
+      source "$TOOL_ROOT/scripts/release-sentry.sh"
+      validate_sentry "$extract" "$version"
+      ;;
     runtime)
       release_materials_require_license "$extract" runtime accelerator
       release_materials_require_license "$extract" runtime envd
@@ -315,7 +329,7 @@ validate_bundle() {
 }
 
 package_release() {
-  [ "$#" -eq 4 ] || fail "usage: release.sh package <runtime|vmlinux> <version> <arch> <output-dir>"
+  [ "$#" -eq 4 ] || fail "usage: release.sh package <runtime|vmlinux|sentry> <version> <arch> <output-dir>"
   local kind="$1" version="$2" arch archive output="$4" epoch bin_dir native_bin_dir project_sha value
   arch="$(normalize_arch "$3")"
   archive="$(archive_name "$kind" "$version" "$arch")"
@@ -335,6 +349,10 @@ package_release() {
   release_materials_init "$STAGE" "$WORK/materials" "$kind"
   release_materials_copy_licenses "$ROOT" project
   case "$kind" in
+    sentry)
+      source "$TOOL_ROOT/scripts/release-sentry.sh"
+      package_sentry "$version"
+      ;;
     runtime)
       local accelerator_source envd_source
       local sandbox_init_bin envd_bin accelerator_version
@@ -415,11 +433,19 @@ package_release() {
   mkdir -p "$output/assets"
   tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$epoch" \
     --pax-option=delete=atime,delete=ctime -czf "$output/assets/$archive" -C "$STAGE" .
-  cat > "$output/release-notes.md" <<EOF
+  if [ "$kind" = sentry ]; then
+    cat > "$output/release-notes.md" <<EOF
+Sentry $version for Linux/amd64 hosts.
+
+Verify the archive size and SHA-256 against its GitHub release asset. Stage it with the matching sandbox-ctl and run \`sandbox-ctl gvisor --check\` before activation. Keep the previous pair for its memory snapshots. KVM deployments do not require Sentry.
+EOF
+  else
+    cat > "$output/release-notes.md" <<EOF
 $kind $version for Linux.
 
 Download the archive for your architecture, verify its native GitHub asset size and digest, then extract it into a Kuasar Sandbox deployment root. Documentation and E2E suites from this exact tag are collected by the aggregate platform release.
 EOF
+  fi
   SOURCE_SHA="$project_sha" validate_bundle "$kind" "$version" "$arch" "$output"
   if [ "$kind" = runtime ]; then
     cmp -s "$WORK/runtime-payloads/init" "$sandbox_init_bin" \
@@ -440,7 +466,7 @@ PY
 
 command -v go >/dev/null || fail "go is required"
 case "${1:-}" in
-  archive-name) shift; [ "$#" -eq 3 ] || fail "usage: release.sh archive-name <runtime|vmlinux> <version> <arch>"; archive_name "$@" ;;
+  archive-name) shift; [ "$#" -eq 3 ] || fail "usage: release.sh archive-name <runtime|vmlinux|sentry> <version> <arch>"; archive_name "$@" ;;
   package) shift; package_release "$@" ;;
   validate) shift; validate_bundle "$@" ;;
   *) fail "usage: release.sh <archive-name|package|validate> ..." ;;

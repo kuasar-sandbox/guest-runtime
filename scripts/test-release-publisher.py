@@ -175,6 +175,24 @@ class PublisherTests(unittest.TestCase):
         self.publish();self.assertIsNone(self.latest)
         self.assertFalse(any(data=={'make_latest':'true'} for _,_,data in self.calls))
 
+    def test_sentry_keeps_runtime_tags_and_latest_unchanged(self):
+        self.repo = 'kuasar-sandbox/guest-runtime'
+        self.tag = 'sentry-v1.2.3'
+        with self.assertRaisesRegex(ValueError, 'requires x86_64'):
+            subject.publish(self.repo, self.tag, 'all', SHA, self.root, 'main')
+        with self.assertRaisesRegex(ValueError, 'requires x86_64'):
+            self.publish('release/v1.2.x')
+        with self.assertRaisesRegex(ValueError, 'Stable tag'):
+            subject.unit_for(self.repo, self.tag + '-preview.20270101')
+        self.assertEqual(self.calls, [])
+        self.publish()
+        self.publish()
+        self.assertEqual(self.uploads, ['package.tar.gz'])
+        self.assertEqual(self.target, SHA)
+        self.assertIsNone(self.module_target)
+        self.assertIsNone(self.latest)
+        self.assertFalse(self.release['prerelease'])
+
     def test_old_runtime_never_binds_a_root_module_tag(self):
         self.repo = 'kuasar-sandbox/guest-runtime'
         self.tag = 'runtime-v1.2.3'
@@ -380,6 +398,17 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn('    concurrency:\n      group: component-publication-${{ github.repository }}\n      queue: max\n      cancel-in-progress: false\n',job)
             self.assertNotIn('RELEASE_DEPENDENCIES:',job)
             build=text.split('\n  build:\n',1)[1].split('\n  publish:\n',1)[0]
+            if path.name == 'release-sentry.yml':
+                # Sentry always builds the workflow's own main revision. No
+                # historical product source or separate packaging ref is admitted.
+                self.assertIn("github.ref == 'refs/heads/main'", build)
+                self.assertIn('test "$SOURCE_SHA" = "$GITHUB_SHA"', build)
+                self.assertIn('test "$(git rev-parse HEAD)" = "$GITHUB_SHA"', build)
+                self.assertNotIn('ref: ${{ inputs.', text)
+                self.assertIn('bash scripts/release.sh package sentry "$VERSION" x86_64', build)
+                self.assertIn('python3 -B scripts/test-sentry.py release-bundle', build)
+                self.assertIn('bash scripts/publish-release.sh publish "$VERSION" x86_64', job)
+                continue
             self.assertNotIn('bash scripts/release.sh',build)
             self.assertIn('ref: ${{ github.workflow_sha }}\n          path: trusted/guest-runtime',build)
             if path.name == 'release-runtime.yml':
@@ -392,7 +421,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn('RELEASE_SOURCE_ROOT="$PWD" bash /inputs/release/.ci/component-packaging/scripts/release.sh package',build)
             self.assertIn('RELEASE_SOURCE_ROOT="$PWD" bash /inputs/release/.ci/component-packaging/scripts/release.sh validate',build)
 
-        self.assertEqual(publications, 2)
+        self.assertEqual(publications, 3)
 
 
 class TagTests(unittest.TestCase):

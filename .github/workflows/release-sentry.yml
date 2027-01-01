@@ -1,0 +1,97 @@
+name: Sentry Release
+run-name: Release ${{ inputs.version }} @${{ inputs.source_sha }}
+'on':
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Independent Sentry version in sentry-vX.Y.Z form
+        type: string
+        required: true
+      source_sha:
+        description: Full main commit SHA expected for this dispatch
+        type: string
+        required: true
+      publish:
+        description: Create the public tag and Release after validation
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+concurrency:
+  group: component-mutation-${{ github.repository }}-${{ inputs.version }}
+  cancel-in-progress: false
+env:
+  GOWORK: 'off'
+  GOTOOLCHAIN: go1.27.5
+  RELEASE_KIND: sentry
+  SOURCE_SHA: ${{ inputs.source_sha }}
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  build:
+    if: github.repository == 'kuasar-sandbox/guest-runtime' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      artifact_name: ${{ steps.bundle.outputs.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Admit exact main checkout and release tag
+        run: |
+          set -euo pipefail
+          test "$SOURCE_SHA" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          bash scripts/release.sh archive-name sentry "$VERSION" x86_64
+      - name: Build Sentry and validate the host archive
+        run: |
+          set -euo pipefail
+          bash scripts/release.sh package sentry "$VERSION" x86_64 release-bundle
+          python3 -B scripts/test-sentry.py release-bundle
+          sha256sum release-bundle/assets/*
+      # Re-running only publish must reuse the successful build's attempt.
+      - name: Name the validated bundle
+        id: bundle
+        run: echo "name=sentry-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ${{ steps.bundle.outputs.name }}
+          path: release-bundle
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    if: inputs.publish && github.repository == 'kuasar-sandbox/guest-runtime' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: component-publication-${{ github.repository }}
+      queue: max
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: ${{ needs.build.outputs.artifact_name }}
+          path: release-bundle
+      - name: Check environment GitHub CLI
+        run: |
+          set -euo pipefail
+          gh --version
+          gh_help="$(gh api --help)"
+          [[ "$gh_help" == *--slurp* ]] || { echo "environment gh must support api --slurp" >&2; exit 1; }
+      - name: Revalidate and publish Sentry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$SOURCE_SHA" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$SOURCE_SHA"
+          bash scripts/publish-release.sh publish "$VERSION" x86_64 "$SOURCE_SHA" release-bundle main
